@@ -108,8 +108,13 @@ Request body:
 - `min_match` — how well a blob has to fit the shape it was called to be reported.
   Default 0.5. A blob that fits nothing well is not a shape.
 - `min_saturation` — how much of a blob has to be as bright as the brightest thing in
-  the frame to be reported. Default 0.2. This is what separates reflective tape from the
-  lit room around it: tape blows the sensor out, the room does not.
+  the frame to be reported. Default 0.2. At night the tape blows the sensor out and the
+  room does not, so this is what separates them; in daylight the tape is *not* the
+  brightest thing in the room, so this filter turns the whole frame into "no shapes",
+  which is the safe answer.
+- `min_contrast` — how much brighter a blob has to be than the ring of pixels around it
+  to be reported. Default 2.0. The tape is a reflector, so it stands out from whatever it
+  is stuck to, day or night (about 3× at night).
 - `expect` — the shapes the caller expects, e.g. `["box", "circle", "triangle"]`. This is
   what the exposure hunt optimises for, so set it when you know what the bins carry.
 - `exposure` — optional. See "Camera exposure" below.
@@ -140,6 +145,8 @@ Response body:
 - `shapes[].match` — 0..1, how well the blob fitted the shape it was called.
 - `shapes[].saturation` — 0..1, how much of the blob is as bright as the brightest thing
   in the frame.
+- `shapes[].contrast` — how much brighter the blob is than the ring of pixels around it
+  (about 3 for the tape at night).
 - `shapes[].x/y/w/h` — bounding box in the frame's pixel coordinates, `area` — blob size.
 - `detected` — the shapes the service is **sure** about, as a plain list: everything with
   a confidence over 0.5, with no scores on it. The disc in the example above is missing
@@ -154,19 +161,18 @@ caller's job (use `center_x`/`center_y`).
 
 ### How a shape is classified
 
-1. **Threshold** — the frame is flattened to a luminance plane
-   (`0.299R + 0.587G + 0.114B`) and split with **Otsu's method**: the threshold that
-   best separates the pixels into two classes. The same split is scored as
-   `contrast` (0..1) — how cleanly the tape stands out from the background. This is what
-   adapts to daylight versus night, where the fixed `max/2` midpoint of the zone path
-   does not.
-   The threshold also has a floor at **half the brightest pixel in the frame**: reflective
-   tape saturates the sensor, so anything dimmer is background. Without that floor the
-   split drops into the dark pixels of a night frame and the tape merges with whatever
-   dim shape it is stuck to.
-2. **Components** — pixels above the threshold are grouped into 8-connected blobs; blobs
+1. **Top hat** — the frame is flattened to a luminance plane
+   (`0.299R + 0.587G + 0.114B`) and the *top hat* of it is taken: the plane minus its
+   opening, which leaves only what is **brighter than its surroundings**. The room, the
+   sunlit wall and the shadows all vanish; the reflective tape, being a reflector, does
+   not. The window is 41 pixels across (`topHatRadius`), so it has to be wider than the
+   markers — at 30 pixels they survive whole, and a larger structure does not.
+2. **Threshold** — the top hat is split with **Otsu's method**: the threshold that best
+   separates the pixels into two classes. The same split is scored as `contrast` (0..1) —
+   how cleanly the tape stands out from the background.
+3. **Components** — pixels above the threshold are grouped into 8-connected blobs; blobs
    smaller than `min_area` are dropped.
-3. **Classify** — for each blob, the classifier sweeps the viewing angle in 5° steps and
+4. **Classify** — for each blob, the classifier sweeps the viewing angle in 5° steps and
    slices the blob, measuring the chord length of every slice. That silhouette is
    compared against three ideal outlines — a box (constant chord), a circle
    (semi-ellipse) and a triangle (a straight ramp, either way up). Three more measures
@@ -363,6 +369,22 @@ narrower than the zone rectangle, so a zone can be mostly black and still be "pr
   brightest pixel in the frame, so it survives a change of exposure, but in daylight the
   tape is not the brightest thing in the room and may be dropped. Lower `min_saturation`
   if the daylight frames go missing.
+- **Daylight is a different problem, and it is not an exposure problem.** The camera's
+  automatic exposure drives a sunlit scene into the ISP's highlight compression: the tape
+  (254), the sunlit bin face (221) and the band of sunlight on the wall (250) all land on
+  top of each other, and the tape's silhouette is gone. Shortening the exposure fixes
+  that part — at AEC 80–160 the clipping drops from 13% of the frame to under 1% and the
+  tape separates from its surroundings by 130–150 levels instead of 58 — and the exposure
+  hunt now finds that on its own, by scoring a frame with no shapes in it by how much its
+  brightest small thing stands out. But the tape then merges with the sunlit bin face, so
+  the frames still report **no shapes** in daylight. That is deliberate: `min_saturation`
+  rejects them, because the tape is not the brightest thing in a sunlit room, and a
+  wrong answer is worse than no answer. Until there is a detector that can read a
+  16-level bump against a sunlit panel, gate the checks on the light level: the camera's
+  `sensor.brightness` ADC reads about 3% at night and 90% in daylight.
+- **The markers have to be smaller than the top hat window** (41 pixels). If the camera
+  moves closer and the tape grows past that, it vanishes from the top hat and nothing is
+  reported at all — raise `topHatRadius` if that happens.
 - **The filters drop the junk by default.** `min_match` and `min_saturation` throw away
   the lit ceiling band and the reflections that are not tape, so a night frame comes back
   with just the markers. Lower them (or set `min_saturation` to 0) to see every blob.

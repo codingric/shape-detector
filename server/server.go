@@ -27,15 +27,15 @@ type AnalyzeResponse struct {
 
 // DetectRequest asks for the reflective tape shapes in a frame.
 type DetectRequest struct {
-	Url           string                `json:"url"`
-	Image         string                `json:"image"`
-	Exposure      *service.ExposureSpec `json:"exposure"`
-	MinArea       int                   `json:"min_area"`
-	Level         float64               `json:"level"`
-	MaxShapes     int                   `json:"max_shapes"`
-	MinMatch      float64               `json:"min_match"`
-	MinSaturation float64               `json:"min_saturation"`
-	Expect        []string              `json:"expect"`
+	Url         string                `json:"url"`
+	Image       string                `json:"image"`
+	Exposure    *service.ExposureSpec `json:"exposure"`
+	MinArea     int                   `json:"min_area"`
+	Level       float64               `json:"level"`
+	MaxShapes   int                   `json:"max_shapes"`
+	MinMatch    float64               `json:"min_match"`
+	MinContrast float64               `json:"min_contrast"`
+	Expect      []string              `json:"expect"`
 }
 
 type DetectResponse struct {
@@ -101,12 +101,12 @@ func DetectHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result, err := service.Detect(r.Context(), submitted.Url, submitted.Image, submitted.Exposure, service.DetectOptions{
-		MinArea:       submitted.MinArea,
-		Level:         submitted.Level,
-		MaxShapes:     submitted.MaxShapes,
-		MinMatch:      submitted.MinMatch,
-		MinSaturation: submitted.MinSaturation,
-		Expect:        expect,
+		MinArea:     submitted.MinArea,
+		Level:       submitted.Level,
+		MaxShapes:   submitted.MaxShapes,
+		MinMatch:    submitted.MinMatch,
+		MinContrast: submitted.MinContrast,
+		Expect:      expect,
 	})
 	if err != nil {
 		log.Error().Err(err).Msg("Detect error")

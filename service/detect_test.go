@@ -123,8 +123,9 @@ func drawRotatedShape(t *testing.T, kind shapeKind, cx, cy, size int, deg float6
 func detectOn(t *testing.T, img image.Image) []Shape {
 	t.Helper()
 	lum, w, h := luminance(img)
-	threshold, _ := otsuThreshold(lum)
-	shapes, _ := findShapes(lum, w, h, threshold, DetectOptions{MinArea: 1, MaxShapes: 20})
+	work := topHat(lum, w, h, topHatRadius)
+	threshold, _ := otsuThreshold(work)
+	shapes, _ := findShapes(lum, work, w, h, threshold, DetectOptions{MinArea: 1, MaxShapes: 20, MinMatch: 0, MinContrast: 0})
 	return shapes
 }
 
@@ -141,7 +142,7 @@ func TestClassifyShapes(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			img, area := drawShape(t, tc.kind, 300, 300, 120)
+			img, area := drawShape(t, tc.kind, 300, 300, 30)
 			shapes := detectOn(t, img)
 			if len(shapes) != 1 {
 				t.Fatalf("expected 1 shape, got %d: %+v", len(shapes), shapes)
@@ -174,7 +175,7 @@ func TestClassifyRotated(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			img, area := drawRotatedShape(t, tc.kind, 300, 300, 120, deg)
+			img, area := drawRotatedShape(t, tc.kind, 300, 300, 30, deg)
 			shapes := detectOn(t, img)
 			if len(shapes) != 1 {
 				t.Fatalf("expected 1 shape, got %d: %+v", len(shapes), shapes)
@@ -213,12 +214,12 @@ func TestDetectEndToEnd(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 600, 400))
 	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
 	// A box and a disc, far enough apart that their blobs never touch.
-	for y := 100; y < 220; y++ {
-		for x := 50; x < 170; x++ {
+	for y := 100; y < 130; y++ {
+		for x := 50; x < 80; x++ {
 			img.Set(x, y, white)
 		}
 	}
-	cx, cy, r := 400, 200, 60
+	cx, cy, r := 400, 200, 15
 	for y := cy - r; y < cy+r; y++ {
 		for x := cx - r; x < cx+r; x++ {
 			if (x-cx)*(x-cx)+(y-cy)*(y-cy) <= r*r {
@@ -354,8 +355,8 @@ func TestDetectNightFixtureAllShapes(t *testing.T) {
 func TestDetectDrawsShapes(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 200, 200))
 	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
-	for y := 40; y < 160; y++ {
-		for x := 40; x < 160; x++ {
+	for y := 85; y < 115; y++ {
+		for x := 85; x < 115; x++ {
 			img.Set(x, y, white)
 		}
 	}
@@ -485,8 +486,8 @@ func TestDecodeImageData(t *testing.T) {
 func TestDetectInlineImage(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 200, 200))
 	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
-	for y := 40; y < 160; y++ {
-		for x := 40; x < 160; x++ {
+	for y := 85; y < 115; y++ {
+		for x := 85; x < 115; x++ {
 			img.Set(x, y, white)
 		}
 	}

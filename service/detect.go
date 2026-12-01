@@ -34,6 +34,7 @@ type Shape struct {
 	Confidence float64   `json:"confidence"`
 	Match      float64   `json:"match"`
 	Saturation float64   `json:"saturation"`
+	Contrast   float64   `json:"contrast"`
 	X          int       `json:"x"`
 	Y          int       `json:"y"`
 	W          int       `json:"w"`
@@ -53,6 +54,7 @@ type DetectOptions struct {
 	MaxShapes     int         `json:"max_shapes"`     // most shapes to report
 	MinMatch      float64     `json:"min_match"`      // how well a blob has to fit its shape
 	MinSaturation float64     `json:"min_saturation"` // how much of a blob has to be near the brightest pixel
+	MinContrast   float64     `json:"min_contrast"`   // how much brighter a blob has to be than the ring around it
 	Expect        []ShapeType `json:"expect"`         // shapes the caller expects, used to score frames
 }
 
@@ -82,10 +84,19 @@ const (
 	defaultMinArea   = 150
 	defaultMaxShapes = 20
 	defaultMinMatch  = 0.5
-	// Reflective tape blows out the sensor, so it is nearly saturated, while the
-	// reflections and the lit background around it are not.
+	// Reflective tape blows out the sensor at night, so it is nearly saturated while
+	// the room around it is not. In daylight the tape is not the brightest thing in
+	// the room, and this filter turns the whole frame into "no shapes", which is the
+	// safe answer.
 	defaultMinSaturation = 0.2
-	sweepStepDeg         = 5
+	// A blob has to be this much brighter than the ring around it to be tape. The
+	// tape is a reflector, so it stands out from whatever it is stuck to, day or
+	// night.
+	defaultMinContrast = 2.0
+	// The radius of the window the top hat is taken over. It has to be wider than
+	// the largest marker, so the tape survives and the room around it does not.
+	topHatRadius = 20
+	sweepStepDeg = 5
 	// How wide the outline drawn around a detected shape is, in pixels.
 	outlineThickness = 3
 	// Contrast the exposure hunt aims for before it stops looking. A well separated
@@ -111,6 +122,9 @@ func Detect(ctx context.Context, url string, imageData string, spec *ExposureSpe
 	if opts.MinSaturation <= 0 {
 		opts.MinSaturation = defaultMinSaturation
 	}
+	if opts.MinContrast <= 0 {
+		opts.MinContrast = defaultMinContrast
+	}
 
 	var frame image.Image
 	var exposure *ExposureInfo
@@ -129,16 +143,18 @@ func Detect(ctx context.Context, url string, imageData string, spec *ExposureSpe
 	}
 
 	lum, w, h := luminance(frame)
+	// Only what is brighter than its surroundings is of interest: the tape.
+	work := topHat(lum, w, h, topHatRadius)
 	threshold := 0
 	contrast := 0.0
 	if opts.Level > 0 {
 		threshold = int(opts.Level * 255)
-		contrast = separability(lum, threshold)
+		contrast = separability(work, threshold)
 	} else {
-		threshold, contrast = autoThreshold(lum)
+		threshold, contrast = otsuThreshold(work)
 	}
 
-	shapes, mask := findShapes(lum, w, h, threshold, opts)
+	shapes, mask := findShapes(lum, work, w, h, threshold, opts)
 	log.Info().Int("threshold", threshold).Float64("contrast", contrast).Int("shapes", len(shapes)).Msg("Shapes detected")
 
 	return &DetectResult{
@@ -198,11 +214,12 @@ func autoThreshold(lum []uint8) (int, float64) {
 // the frame is scored by how well those shapes come out of it instead.
 func (o DetectOptions) score(img image.Image) float64 {
 	lum, w, h := luminance(img)
-	threshold, contrast := autoThreshold(lum)
+	work := topHat(lum, w, h, topHatRadius)
+	threshold, contrast := otsuThreshold(work)
 	if len(o.Expect) == 0 {
 		return contrast
 	}
-	shapes, _ := findShapes(lum, w, h, threshold, o)
+	shapes, _ := findShapes(lum, work, w, h, threshold, o)
 	best := map[ShapeType]float64{}
 	for _, s := range shapes {
 		if s.Confidence > best[s.Type] {
@@ -213,7 +230,13 @@ func (o DetectOptions) score(img image.Image) float64 {
 	for _, t := range o.Expect {
 		total += best[t]
 	}
-	return total
+	if total > 0 {
+		return total
+	}
+	// Nothing was found. Score the frame by how much the brightest small thing
+	// stands out from its surroundings instead: in daylight the tape is washed
+	// out by the sun and only shows like this.
+	return float64(maxLuminance(work)) / 255
 }
 
 // otsuThreshold returns the threshold that best splits a luminance plane into two
@@ -308,21 +331,176 @@ func totalVariance(hist [256]int, total int, sum float64) float64 {
 	return v / float64(total)
 }
 
+// topHat returns the small bright features of a plane: the plane minus its opening.
+// The opening is the plane with everything smaller than the window removed, so what
+// is left is only what is brighter than its surroundings — the reflective tape, and
+// not the sunlit wall it is stuck to.
+func topHat(lum []uint8, w, h, radius int) []uint8 {
+	opened := dilate(erode(lum, w, h, radius), w, h, radius)
+	out := make([]uint8, len(lum))
+	for i, v := range lum {
+		if v > opened[i] {
+			out[i] = v - opened[i]
+		}
+	}
+	return out
+}
+
+// erode replaces each pixel with the darkest of its window.
+func erode(src []uint8, w, h, r int) []uint8 {
+	tmp := make([]uint8, len(src))
+	for y := 0; y < h; y++ {
+		row := y * w
+		for x := 0; x < w; x++ {
+			lo, hi := x-r, x+r
+			if lo < 0 {
+				lo = 0
+			}
+			if hi >= w {
+				hi = w - 1
+			}
+			m := src[row+lo]
+			for i := lo + 1; i <= hi; i++ {
+				if v := src[row+i]; v < m {
+					m = v
+				}
+			}
+			tmp[row+x] = m
+		}
+	}
+	out := make([]uint8, len(src))
+	for y := 0; y < h; y++ {
+		lo, hi := y-r, y+r
+		if lo < 0 {
+			lo = 0
+		}
+		if hi >= h {
+			hi = h - 1
+		}
+		for x := 0; x < w; x++ {
+			m := tmp[lo*w+x]
+			for i := lo + 1; i <= hi; i++ {
+				if v := tmp[i*w+x]; v < m {
+					m = v
+				}
+			}
+			out[y*w+x] = m
+		}
+	}
+	return out
+}
+
+// dilate replaces each pixel with the brightest of its window.
+func dilate(src []uint8, w, h, r int) []uint8 {
+	tmp := make([]uint8, len(src))
+	for y := 0; y < h; y++ {
+		row := y * w
+		for x := 0; x < w; x++ {
+			lo, hi := x-r, x+r
+			if lo < 0 {
+				lo = 0
+			}
+			if hi >= w {
+				hi = w - 1
+			}
+			m := src[row+lo]
+			for i := lo + 1; i <= hi; i++ {
+				if v := src[row+i]; v > m {
+					m = v
+				}
+			}
+			tmp[row+x] = m
+		}
+	}
+	out := make([]uint8, len(src))
+	for y := 0; y < h; y++ {
+		lo, hi := y-r, y+r
+		if lo < 0 {
+			lo = 0
+		}
+		if hi >= h {
+			hi = h - 1
+		}
+		for x := 0; x < w; x++ {
+			m := tmp[lo*w+x]
+			for i := lo + 1; i <= hi; i++ {
+				if v := tmp[i*w+x]; v > m {
+					m = v
+				}
+			}
+			out[y*w+x] = m
+		}
+	}
+	return out
+}
+
+// localContrast is how much brighter a blob is than the ring of pixels around it. The
+// tape is a reflector, so it is brighter than whatever it is stuck to, while the sunlit
+// wall behind it is not.
+func localContrast(lum []uint8, blob []int, minX, minY, maxX, maxY, w, h int) float64 {
+	if len(blob) == 0 {
+		return 0
+	}
+	sum := 0
+	for _, p := range blob {
+		sum += int(lum[p])
+	}
+	mean := float64(sum) / float64(len(blob))
+
+	// The ring: the frame around the blob's box.
+	const margin = 10
+	rx0, ry0 := minX-margin, minY-margin
+	rx1, ry1 := maxX+margin, maxY+margin
+	if rx0 < 0 {
+		rx0 = 0
+	}
+	if ry0 < 0 {
+		ry0 = 0
+	}
+	if rx1 >= w {
+		rx1 = w - 1
+	}
+	if ry1 >= h {
+		ry1 = h - 1
+	}
+	ringSum, ringN := 0, 0
+	for y := ry0; y <= ry1; y++ {
+		for x := rx0; x <= rx1; x++ {
+			if x >= minX && x <= maxX && y >= minY && y <= maxY {
+				continue
+			}
+			ringSum += int(lum[y*w+x])
+			ringN++
+		}
+	}
+	if ringN == 0 {
+		return 0
+	}
+	ring := float64(ringSum) / float64(ringN)
+	if ring < 1 {
+		ring = 1
+	}
+	return mean / ring
+}
+
 // findShapes labels the bright regions of a frame, classifies each one, and draws the
 // ones that are reported on the mask.
-func findShapes(lum []uint8, w, h int, threshold int, opts DetectOptions) ([]Shape, image.Image) {
+//
+// The work is done on the top hat of the frame: only what is brighter than its
+// surroundings survives it, so the tape shows up whether the room is dark or sunlit.
+func findShapes(lum []uint8, work []uint8, w, h int, threshold int, opts DetectOptions) ([]Shape, image.Image) {
 	mask := imaging.New(w, h, image.Black)
-	seen := make([]bool, len(lum))
+	seen := make([]bool, len(work))
 	shapes := make([]Shape, 0, 4)
-	// The brightest pixel in the frame: what reflective tape reaches.
+	// The brightest pixel in the frame: what reflective tape reaches at night.
 	brightest := maxLuminance(lum)
 	saturatedAt := int(0.9 * float64(brightest))
 
-	for i := range lum {
-		if seen[i] || int(lum[i]) <= threshold {
+	for i := range work {
+		if seen[i] || int(work[i]) <= threshold {
 			continue
 		}
-		blob := floodFill(lum, seen, w, h, i, threshold)
+		blob := floodFill(work, seen, w, h, i, threshold)
 		for _, p := range blob {
 			mask.SetNRGBA(p%w, p/w, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
 		}
@@ -333,9 +511,10 @@ func findShapes(lum []uint8, w, h int, threshold int, opts DetectOptions) ([]Sha
 		if !ok {
 			continue
 		}
+		shape.Contrast = math.Round(localContrast(lum, blob, shape.X, shape.Y, shape.X+shape.W-1, shape.Y+shape.H-1, w, h)*100) / 100
 		// A blob that does not look like the shape it was called, or that is not
-		// bright enough to be reflective tape, is not a shape worth reporting.
-		if shape.Match < opts.MinMatch || shape.Saturation < opts.MinSaturation {
+		// brighter than what it is stuck to, is not a shape worth reporting.
+		if shape.Match < opts.MinMatch || shape.Saturation < opts.MinSaturation || shape.Contrast < opts.MinContrast {
 			continue
 		}
 		shapes = append(shapes, shape)
