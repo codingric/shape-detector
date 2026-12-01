@@ -1,0 +1,8 @@
+# The service writes these into the working directory on every request.
+/original.jpeg
+/adjusted.jpeg
+/masked.jpeg
+
+# Build output
+/shape-detector
+/shape-detectors

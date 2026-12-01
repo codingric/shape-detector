@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/base64"
 	"fmt"
 	"image"
 	"io"
@@ -38,18 +37,14 @@ type IAZone struct {
 }
 
 type ImageService struct {
-	image image.Image
-	zones []IAZone
-	url   string
+	image     image.Image
+	zones     []IAZone
+	url       string
+	imageData string
 }
 
 func (s *ImageService) Base64() string {
-	if s.image != nil {
-		data := new(bytes.Buffer)
-		imaging.Encode(data, s.image, imaging.JPEG)
-		return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data.Bytes())
-	}
-	return ""
+	return Base64Image(s.image)
 }
 
 func (s *ImageService) Analyze() (detections map[string]bool, err error) {
@@ -101,6 +96,16 @@ func (s *ImageService) Analyze() (detections map[string]bool, err error) {
 }
 
 func (s *ImageService) Download() (err error) {
+	if s.imageData != "" {
+		// The caller sent the frame inline, so there is nothing to pull.
+		s.image, err = DecodeImageData(s.imageData)
+		if err != nil {
+			return err
+		}
+		log.Info().Msg("Image decoded from request")
+		return nil
+	}
+
 	req, err := http.NewRequest("GET", s.url, nil)
 	if err != nil {
 		return
@@ -219,8 +224,10 @@ func (s *ImageService) WriteTo(w io.Writer) error {
 	return imaging.Encode(w, s.image, imaging.JPEG)
 }
 
-func NewImageService(ctx context.Context, url string, zones ...IAZone) ImageAnalyzer {
-	return &ImageService{url: url, zones: zones}
+// NewImageService prepares an analysis of a camera frame. When imageData is set that
+// frame is used as is, otherwise it is pulled from url.
+func NewImageService(ctx context.Context, url string, imageData string, zones ...IAZone) ImageAnalyzer {
+	return &ImageService{url: url, imageData: imageData, zones: zones}
 }
 
 type Number constraints.Float

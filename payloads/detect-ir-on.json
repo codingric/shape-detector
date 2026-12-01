@@ -1,0 +1,43 @@
+{
+    "url": "http://seeed-bincam:8081/",
+    "min_area": 150,
+    "expect": ["box", "circle", "triangle"],
+    "exposure": {
+        "prepare": [
+            {
+                "url": "http://seeed-bincam/light/ir_led/turn_on",
+                "method": "POST",
+                "query": { "brightness": "255" }
+            },
+            {
+                "url": "http://seeed-bincam/select/aec_mode/set",
+                "method": "POST",
+                "query": { "option": "Manual" }
+            }
+        ],
+        "restore": [
+            {
+                "url": "http://seeed-bincam/select/aec_mode/set",
+                "method": "POST",
+                "query": { "option": "Auto" }
+            }
+        ],
+        "channels": [
+            {
+                "name": "aec",
+                "get": { "url": "http://seeed-bincam/number/aec" },
+                "set": {
+                    "url": "http://seeed-bincam/number/aec/set",
+                    "method": "POST",
+                    "query": { "value": "{{value}}" }
+                },
+                "value_key": "value",
+                "min": 60,
+                "max": 1200,
+                "step": 200
+            }
+        ],
+        "settle_ms": 400,
+        "tries": 1
+    }
+}

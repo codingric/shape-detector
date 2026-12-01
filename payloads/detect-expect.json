@@ -1,0 +1,9 @@
+{
+  "url": "http://seeed-bincam:8081/",
+  "min_area": 150,
+  "expect": [
+    "box",
+    "circle",
+    "triangle"
+  ]
+}

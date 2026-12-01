@@ -1,0 +1,35 @@
+{ 
+    "url": "http://seeed-bincam:8081/",
+    "zones": [
+        {
+            "name": "red",
+            "threshold": 150,
+            "coords": [
+                297,
+                271,
+                354,
+                302
+            ]
+        },
+        {
+            "name": "yellow",
+            "threshold": 200,
+            "coords": [
+                395,
+                258,
+                454,
+                305
+            ]
+        },
+        {
+            "name": "green",
+            "threshold": 200,
+            "coords": [
+                506,
+                273,
+                563,
+                306
+            ]
+        }
+    ]
+}
