@@ -30,6 +30,8 @@ Or post them all and see what comes back:
 | `detect-homeassistant.json` | The same hunt driven through Home Assistant, with a bearer token. Replace `YOUR_HA_TOKEN` and the host. |
 | `detect-all-shapes-inline.json` | A real night frame with a square, a triangle and a disc, sent inline as base64. Needs no camera. |
 | `detect-square-only-inline.json` | A real night frame with one square of tape, inline. |
+| `detect-day-inline.json` | A real daylight frame, inline. The sun has washed the tape out, so this reports no shapes — that is the safe answer, and what the test asserts. |
+| `detect-day-short-exposure-inline.json` | The same daylight scene at a short exposure, where the tape does separate from the sunlit bin face. Still reports no shapes today; it is the frame to work on when the daylight detector gets built. |
 
 ## `/analyze` and `/masked` — the zone based endpoints
 

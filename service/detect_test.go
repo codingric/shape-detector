@@ -443,6 +443,36 @@ func TestDetectedShapes(t *testing.T) {
 	}
 }
 
+// TestDetectDaylightFixture checks the daylight frames. The tape is washed out by the
+// sun, so the safe answer is "no shapes" rather than a wrong one.
+func TestDetectDaylightFixture(t *testing.T) {
+	for _, name := range []string{"bins_day_autexposure.jpg", "bins_day_short_exposure.jpg"} {
+		t.Run(name, func(t *testing.T) {
+			path := "../fixtures/" + name
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Skipf("fixture %s is not available: %v", path, err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "image/jpeg")
+				_, _ = w.Write(data)
+			}))
+			defer srv.Close()
+
+			res, err := Detect(context.Background(), srv.URL, "", nil, DetectOptions{MinArea: 150})
+			if err != nil {
+				t.Fatalf("Detect: %v", err)
+			}
+			if len(res.Shapes) != 0 {
+				t.Errorf("a daylight frame reported %d shapes, want none: %+v", len(res.Shapes), res.Shapes)
+			}
+			if len(res.Detected) != 0 {
+				t.Errorf("a daylight frame detected %v, want none", res.Detected)
+			}
+		})
+	}
+}
+
 // TestDecodeImageData reads an image from base64, with and without a data URL prefix.
 func TestDecodeImageData(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 40, 40))

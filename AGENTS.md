@@ -37,7 +37,7 @@ camera snapshot (URL)  ──▶ download ──▶ grayscale + sigmoid ──�
 | `payload.json` | Example `/analyze` request body (points at `http://seeed-bincam:8081/`, three zones: red/yellow/green). |
 | `payload-shapes.json` | Example `/detect` request body, driving the exposure through the camera's own API. |
 | `payloads/` | More request bodies to post, with a `README.md` and a `post.sh` that runs them all against a running server. |
-| `fixtures/` | Real night frames from the camera: `bins_night_square_only.jpg` (one square of tape) and `bins_night_all_shapes.jpg` (a square, a triangle and a disc). The tests use them and skip if they are missing. |
+| `fixtures/` | Real frames from the camera: `bins_night_square_only.jpg` (one square of tape), `bins_night_all_shapes.jpg` (a square, a triangle and a disc), and the daylight pair `bins_day_autexposure.jpg` (the camera's own exposure, where the sun has washed the tape out) and `bins_day_short_exposure.jpg` (the same scene at AEC 80, where the tape separates from the sunlit bin face by 130 levels). The tests use them and skip if they are missing. |
 | `Dockerfile` | Multi-stage Alpine build → single static binary, `EXPOSE 8080`. |
 | `.github/workflows/docker-publish.yml` | On push to `main`, builds and pushes the `linux/arm64` image to GHCR. |
 | `.github/agents/go-code-review.agent.md` | A code-review agent definition. Keep it in sync when the service's shape changes. |
