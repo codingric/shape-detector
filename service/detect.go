@@ -189,30 +189,6 @@ func luminance(img image.Image) ([]uint8, int, int) {
 	return lum, w, h
 }
 
-// maxLuminance is the brightest pixel in a luminance plane.
-func maxLuminance(lum []uint8) int {
-	max := 0
-	for _, v := range lum {
-		if int(v) > max {
-			max = int(v)
-		}
-	}
-	return max
-}
-
-// autoThreshold picks the brightness that splits a frame into tape and background, and
-// scores how well separated the two sides are.
-func autoThreshold(lum []uint8) (int, float64) {
-	threshold, contrast := otsuThreshold(lum)
-	// Reflective tape saturates the sensor, so anything below half the brightest pixel
-	// in the frame is background. Without this floor the split drops into the dark
-	// pixels of a night frame and the tape merges with whatever dim shape it is stuck to.
-	if floor := maxLuminance(lum) / 2; floor > threshold {
-		threshold = floor
-	}
-	return threshold, contrast
-}
-
 // score rates a frame for the exposure hunt: higher is a better frame.
 //
 // The score is how well the tape comes out of the frame: the confidence of the
