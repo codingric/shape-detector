@@ -42,7 +42,6 @@ camera snapshot (URL)  ──▶ download ──▶ grayscale + sigmoid ──�
 | `.github/workflows/docker-publish.yml` | On push to `main`, builds and pushes the `linux/arm64` image to GHCR. |
 | `.github/agents/go-code-review.agent.md` | A code-review agent definition. Keep it in sync when the service's shape changes. |
 | `manifest.yaml` | Kubernetes Service: port 80 → targetPort 8080. |
-| `ollama.yaml` | Kubernetes Ingress for *open-webui*. Unrelated to this service — ignore it. |
 | `original.jpeg`, `adjusted.jpeg`, `masked.jpeg` | Debug dumps written to the working directory by every request (both endpoints run the full pipeline). Untracked. |
 
 ## HTTP API
