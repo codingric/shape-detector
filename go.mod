@@ -5,8 +5,6 @@ go 1.25.5
 require (
 	github.com/disintegration/imaging v1.6.2
 	github.com/rs/zerolog v1.34.0
-	golang.org/x/exp v0.0.0-20260112195511-716be5621a96
-	gonum.org/v1/gonum v0.17.0
 )
 
 require (

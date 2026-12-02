@@ -35,11 +35,7 @@ if "shapes" in d:
     if d.get("detected"):
         print("  detected (confidence over 0.5):")
         for s in d["detected"]:
-            print("    %-9s conf=%.2f  at (%d,%d) %dx%d" % (
-                s["type"], s["confidence"], s["x"], s["y"], s["w"], s["h"]))
-elif "detections" in d:
-    for name, found in sorted(d["detections"].items()):
-        print("  %-8s %s" % (name, "present" if found else "absent"))
+            print("    %-9s" % s)
 else:
     print("  %s" % json.dumps(d)[:300])
 '
@@ -47,12 +43,6 @@ else:
 
 post detect detect-all-shapes-inline.json
 post detect detect-square-only-inline.json
-post analyze analyze-inline-image.json
-post analyze analyze-zones.json
-
-printf '\nThe masked endpoint returns a JPEG:\n'
-curl -sS -o /tmp/masked.jpg -w '  http=%{http_code} type=%{content_type} bytes=%{size_download}\n' \
-  -X POST "$SERVER/masked" -d @"$DIR/masked-zones.json"
 
 printf '\nCamera payloads (these move the camera around):\n'
 for f in detect-simple.json detect-expect.json detect-esphome.json detect-homeassistant.json; do

@@ -11,7 +11,7 @@ Review the current changes in this repository as a senior Go reviewer. Focus on 
 ## Review priorities
 
 - Verify HTTP handlers return the correct status codes, content types, and response bodies for malformed, hostile, oversized, or canceled requests.
-- Check all user-controlled image URLs, request bodies, coordinates, thresholds, filenames, and zone names for SSRF, resource exhaustion, path traversal, invalid bounds, and denial-of-service risks.
+- Check all user-controlled image URLs, request bodies, thresholds and expected shape names for SSRF, resource exhaustion, invalid bounds, and denial-of-service risks.
 - Look for panics, unchecked errors, nil dereferences, integer overflow, divide-by-zero, invalid image dimensions, and failures that can escape the request boundary.
 - Check network clients for timeouts, redirects, response-size limits, status-code validation, TLS configuration, and context propagation.
 - Check concurrent requests for shared mutable state, fixed output filenames, global HTTP mux behavior, and data races.
@@ -23,10 +23,10 @@ Review the current changes in this repository as a senior Go reviewer. Focus on 
 ## Repository context
 
 - The application is a Go HTTP service with entry point `cmd/main.go`.
-- HTTP routing is in `server/server.go`; the zone-based image work is in `service/service.go`.
+- HTTP routing is in `server/server.go`; the only endpoint is `/detect`.
 - Shape detection is in `service/detect.go` and the camera exposure control in `service/exposure.go`.
-- Endpoints are `/analyze`, `/masked` and `/detect`.
 - `/detect` follows the caller's own exposure spec, which may carry credentials in its headers; the spec must never be logged.
+- The log level comes from the `LOG_LEVEL` environment variable (`debug`, `trace`, …); the service must not log the exposure spec or its credentials.
 - The service has focused tests in `service/` and no lint configuration.
 
 ## Review workflow

@@ -62,7 +62,7 @@ type DetectOptions struct {
 type DetectResult struct {
 	Shapes    []Shape
 	Detected  []string
-	Mask      image.Image
+	Image     image.Image
 	Threshold int
 	Contrast  float64
 	Exposure  *ExposureInfo
@@ -84,11 +84,12 @@ const (
 	defaultMinArea   = 150
 	defaultMaxShapes = 20
 	defaultMinMatch  = 0.5
-	// Reflective tape blows out the sensor at night, so it is nearly saturated while
-	// the room around it is not. In daylight the tape is not the brightest thing in
-	// the room, and this filter turns the whole frame into "no shapes", which is the
-	// safe answer.
-	defaultMinSaturation = 0.2
+	// How much of a blob has to be as bright as the blob's own brightest pixel to
+	// be reported. Off by default: the tape is lit unevenly — it has a hot core
+	// and a soft edge — and a light in the room can be brighter than the tape, so
+	// this filter used to throw away real tape. The match and contrast filters do
+	// the work of telling tape from junk.
+	defaultMinSaturation = 0
 	// A blob has to be this much brighter than the ring around it to be tape. The
 	// tape is a reflector, so it stands out from whatever it is stuck to, day or
 	// night.
@@ -105,10 +106,10 @@ const (
 	maxImageBytes = 10 << 20
 )
 
-// Detect finds every piece of reflective tape in a camera frame. When spec is set the
-// camera exposure is nudged until the frame separates the tape from the background as
-// cleanly as it can. When imageData is set that frame is used as is instead of pulling
-// one from the camera, and there is no exposure to hunt for.
+// Detect finds every piece of reflective tape in a camera frame. When the camera is
+// an ESPHome device the service works out for itself how to drive it and hunts for
+// the frame where the tape comes out best. When imageData is set that frame is used
+// as is instead of pulling one from the camera, and there is no exposure to hunt for.
 func Detect(ctx context.Context, url string, imageData string, spec *ExposureSpec, opts DetectOptions) (*DetectResult, error) {
 	if opts.MinArea <= 0 {
 		opts.MinArea = defaultMinArea
@@ -119,7 +120,9 @@ func Detect(ctx context.Context, url string, imageData string, spec *ExposureSpe
 	if opts.MinMatch <= 0 {
 		opts.MinMatch = defaultMinMatch
 	}
-	if opts.MinSaturation <= 0 {
+	// A negative saturation means the caller did not set one: the default is used.
+	// Zero is a real setting — it turns the filter off.
+	if opts.MinSaturation < 0 {
 		opts.MinSaturation = defaultMinSaturation
 	}
 	if opts.MinContrast <= 0 {
@@ -136,6 +139,10 @@ func Detect(ctx context.Context, url string, imageData string, spec *ExposureSpe
 		}
 		exposure = &ExposureInfo{}
 	} else {
+		if spec == nil {
+			// The camera may be an ESPHome device: work out how to drive it.
+			spec = espHomeSpec(ctx, url)
+		}
 		frame, exposure, err = captureFrame(ctx, url, spec, opts.score)
 		if err != nil {
 			return nil, err
@@ -145,24 +152,24 @@ func Detect(ctx context.Context, url string, imageData string, spec *ExposureSpe
 	lum, w, h := luminance(frame)
 	// Only what is brighter than its surroundings is of interest: the tape.
 	work := topHat(lum, w, h, topHatRadius)
-	threshold := 0
-	contrast := 0.0
-	if opts.Level > 0 {
-		threshold = int(opts.Level * 255)
-		contrast = separability(work, threshold)
-	} else {
-		threshold, contrast = otsuThreshold(work)
-	}
-
-	shapes, mask := findShapes(lum, work, w, h, threshold, opts)
-	log.Info().Int("threshold", threshold).Float64("contrast", contrast).Int("shapes", len(shapes)).Msg("Shapes detected")
+	// The frame is read at a few thresholds, and the one that shows the most tape
+	// wins.
+	found := detectFrame(lum, work, w, h, opts)
+	shapes := found.shapes
+	detected := detectedShapes(shapes)
+	log.Info().
+		Int("threshold", found.threshold).
+		Float64("contrast", found.contrast).
+		Int("shapes", len(shapes)).
+		Strs("detected", detected).
+		Msg("Shapes detected")
 
 	return &DetectResult{
 		Shapes:    shapes,
-		Detected:  detectedShapes(shapes),
-		Mask:      mask,
-		Threshold: threshold,
-		Contrast:  contrast,
+		Detected:  detected,
+		Image:     drawShapes(frame, shapes),
+		Threshold: found.threshold,
+		Contrast:  found.contrast,
 		Exposure:  exposure,
 	}, nil
 }
@@ -208,35 +215,100 @@ func autoThreshold(lum []uint8) (int, float64) {
 
 // score rates a frame for the exposure hunt: higher is a better frame.
 //
-// With no expectations the score is how cleanly the frame splits in two, which is a
-// poor guide: a brighter frame separates well but lifts the background with it, and the
-// tape ends up no clearer than before. When the caller says which shapes it expects,
-// the frame is scored by how well those shapes come out of it instead.
+// The score is how well the tape comes out of the frame: the confidence of the
+// shapes the caller expects, plus how much the brightest of them stands out from
+// its surroundings. The second part matters when nothing comes out as a shape yet —
+// that is the frame where the tape is starting to show, and it is what the hunt
+// follows.
+//
+// Only things that look like a shape count: the lit band along the ceiling is
+// bright, but it is not tape.
+//
+// The score is deliberately not how bright the frame is: a brighter frame separates
+// well but lifts the background with it, and the tape ends up no clearer than before.
 func (o DetectOptions) score(img image.Image) float64 {
 	lum, w, h := luminance(img)
 	work := topHat(lum, w, h, topHatRadius)
-	threshold, contrast := otsuThreshold(work)
-	if len(o.Expect) == 0 {
-		return contrast
-	}
-	shapes, _ := findShapes(lum, work, w, h, threshold, o)
-	best := map[ShapeType]float64{}
-	for _, s := range shapes {
-		if s.Confidence > best[s.Type] {
-			best[s.Type] = s.Confidence
+	return detectFrame(lum, work, w, h, o).score
+}
+
+// detection is one reading of a frame: the threshold it was read at and the shapes
+// that came out of it.
+type detection struct {
+	threshold int
+	contrast  float64
+	shapes    []Shape
+	score     float64
+}
+
+// detectFrame reads a frame at every threshold the service is willing to use and
+// keeps the reading that shows the most tape.
+//
+// The automatic threshold is Otsu's, and it splits the frame into the bright
+// things and the rest. A marker that is lit only weakly — one that catches the IR
+// light at a shallow angle — falls on the wrong side of that split and is lost, so
+// the frame is read at a few lower thresholds as well. The junk that comes with
+// them is thrown out by the match and contrast filters.
+func detectFrame(lum []uint8, work []uint8, w, h int, opts DetectOptions) detection {
+	levels := candidateLevels(opts)
+	best := detection{score: -1}
+	for _, level := range levels {
+		threshold := 0
+		if level > 0 {
+			threshold = int(level * 255)
+		} else {
+			threshold, _ = otsuThreshold(work)
+		}
+		found := detectAt(lum, work, w, h, threshold, opts)
+		found.contrast = separability(work, threshold)
+		if found.score > best.score {
+			best = found
 		}
 	}
-	total := 0.0
-	for _, t := range o.Expect {
-		total += best[t]
+	return best
+}
+
+// candidateLevels are the thresholds the frame is read at, as a fraction of the
+// full scale. Zero means the automatic one.
+func candidateLevels(opts DetectOptions) []float64 {
+	if opts.Level > 0 {
+		// The caller picked the threshold; it is the only one tried.
+		return []float64{opts.Level}
 	}
-	if total > 0 {
-		return total
+	return []float64{0, 0.06, 0.1, 0.15, 0.22}
+}
+
+// detectAt reads the frame at one threshold.
+func detectAt(lum []uint8, work []uint8, w, h, threshold int, opts DetectOptions) detection {
+	blobs := findBlobs(lum, work, w, h, threshold, opts)
+
+	// The score is about the tape, so it is worked out from the blobs that look
+	// like a shape, before the filters throw anything away.
+	best := map[ShapeType]float64{}
+	standout := 0.0
+	for _, c := range blobs {
+		if c.Shape.Match < opts.MinMatch {
+			continue
+		}
+		if c.Shape.Confidence > best[c.Shape.Type] {
+			best[c.Shape.Type] = c.Shape.Confidence
+		}
+		if c.Shape.Contrast > standout {
+			standout = c.Shape.Contrast
+		}
 	}
-	// Nothing was found. Score the frame by how much the brightest small thing
-	// stands out from its surroundings instead: in daylight the tape is washed
-	// out by the sun and only shows like this.
-	return float64(maxLuminance(work)) / 255
+	confidence := 0.0
+	for _, t := range opts.Expect {
+		confidence += best[t]
+	}
+
+	return detection{
+		threshold: threshold,
+		shapes:    keepShapes(blobs, opts),
+		// The contrast is a ratio and the confidence is a number from 0 to 1, so
+		// the contrast is brought onto the same scale before they are added.
+		score: confidence + standout/10,
+	}
 }
 
 // otsuThreshold returns the threshold that best splits a luminance plane into two
@@ -483,65 +555,96 @@ func localContrast(lum []uint8, blob []int, minX, minY, maxX, maxY, w, h int) fl
 	return mean / ring
 }
 
-// findShapes labels the bright regions of a frame, classifies each one, and draws the
-// ones that are reported on the mask.
+// candidate is one classified blob and the scores that came with it.
+type candidate struct {
+	Shape Shape
+	Area  int
+}
+
+// findBlobs labels the bright regions of a frame and classifies each one.
 //
 // The work is done on the top hat of the frame: only what is brighter than its
 // surroundings survives it, so the tape shows up whether the room is dark or sunlit.
-func findShapes(lum []uint8, work []uint8, w, h int, threshold int, opts DetectOptions) ([]Shape, image.Image) {
-	mask := imaging.New(w, h, image.Black)
+//
+// The filters are not applied here. The caller decides which blobs are worth
+// reporting, and the exposure hunt scores frames on all of them.
+func findBlobs(lum []uint8, work []uint8, w, h int, threshold int, opts DetectOptions) []candidate {
 	seen := make([]bool, len(work))
-	shapes := make([]Shape, 0, 4)
-	// The brightest pixel in the frame: what reflective tape reaches at night.
-	brightest := maxLuminance(lum)
-	saturatedAt := int(0.9 * float64(brightest))
+	blobs := make([]candidate, 0, 4)
 
 	for i := range work {
 		if seen[i] || int(work[i]) <= threshold {
 			continue
 		}
 		blob := floodFill(work, seen, w, h, i, threshold)
-		for _, p := range blob {
-			mask.SetNRGBA(p%w, p/w, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
-		}
 		if len(blob) < opts.MinArea {
 			continue
 		}
-		shape, ok := classify(blob, w, lum, saturatedAt)
+		shape, ok := classify(blob, w, lum)
 		if !ok {
 			continue
 		}
 		shape.Contrast = math.Round(localContrast(lum, blob, shape.X, shape.Y, shape.X+shape.W-1, shape.Y+shape.H-1, w, h)*100) / 100
+		blobs = append(blobs, candidate{Shape: shape, Area: len(blob)})
+	}
+	return blobs
+}
+
+// keepShapes keeps the blobs that are worth reporting.
+func keepShapes(blobs []candidate, opts DetectOptions) []Shape {
+	shapes := make([]Shape, 0, 4)
+	for _, c := range blobs {
+		shape := c.Shape
 		// A blob that does not look like the shape it was called, or that is not
-		// brighter than what it is stuck to, is not a shape worth reporting.
-		if shape.Match < opts.MinMatch || shape.Saturation < opts.MinSaturation || shape.Contrast < opts.MinContrast {
-			continue
+		// brighter than what it is stuck to, is not a shape worth reporting. The
+		// reason is logged, so a shape that is missing can be traced.
+		event := log.Debug().
+			Str("type", string(shape.Type)).
+			Float64("confidence", shape.Confidence).
+			Float64("match", shape.Match).
+			Float64("saturation", shape.Saturation).
+			Float64("contrast", shape.Contrast).
+			Int("x", shape.X).
+			Int("y", shape.Y).
+			Int("w", shape.W).
+			Int("h", shape.H).
+			Int("area", shape.Area)
+		switch {
+		case shape.Match < opts.MinMatch:
+			event.Float64("min_match", opts.MinMatch).Msg("Shape dropped: does not fit the shape it was called")
+		case shape.Saturation < opts.MinSaturation:
+			event.Float64("min_saturation", opts.MinSaturation).Msg("Shape dropped: not as bright as the brightest thing in the frame")
+		case shape.Contrast < opts.MinContrast:
+			event.Float64("min_contrast", opts.MinContrast).Msg("Shape dropped: not brighter than its surroundings")
+		default:
+			event.Msg("Shape detected")
+			shapes = append(shapes, shape)
 		}
-		shapes = append(shapes, shape)
 	}
 
 	sort.Slice(shapes, func(i, j int) bool { return shapes[i].Area > shapes[j].Area })
 	if opts.MaxShapes > 0 && len(shapes) > opts.MaxShapes {
 		shapes = shapes[:opts.MaxShapes]
 	}
-	drawShapes(mask, shapes)
-	return shapes, mask
+	return shapes
 }
 
-// drawShapes draws the outline of every reported shape on the mask, in a colour of its
-// own, so a caller can see what was found and what was left out.
-func drawShapes(mask *image.NRGBA, shapes []Shape) {
+// drawShapes draws the outline of every reported shape on a copy of the frame, in a
+// colour of its own, so a caller can see what was found and what was left out.
+func drawShapes(frame image.Image, shapes []Shape) image.Image {
+	out := imaging.Clone(frame)
 	for _, s := range shapes {
 		colour := shapeColour(s.Type)
 		switch s.Type {
 		case ShapeBox:
-			drawRect(mask, s.X, s.Y, s.W, s.H, colour, outlineThickness)
+			drawRect(out, s.X, s.Y, s.W, s.H, colour, outlineThickness)
 		case ShapeCircle:
-			drawEllipse(mask, s.X, s.Y, s.W, s.H, colour, outlineThickness)
+			drawEllipse(out, s.X, s.Y, s.W, s.H, colour, outlineThickness)
 		case ShapeTriangle:
-			drawTriangle(mask, s.X, s.Y, s.W, s.H, colour, outlineThickness)
+			drawTriangle(out, s.X, s.Y, s.W, s.H, colour, outlineThickness)
 		}
 	}
+	return out
 }
 
 func shapeColour(t ShapeType) color.NRGBA {
@@ -560,14 +663,14 @@ func shapeColour(t ShapeType) color.NRGBA {
 func drawRect(img *image.NRGBA, x, y, w, h int, c color.NRGBA, thickness int) {
 	for i := -thickness; i < w+thickness; i++ {
 		for t := 1; t <= thickness; t++ {
-			img.SetNRGBA(x+i, y-t, c)
-			img.SetNRGBA(x+i, y+h-1+t, c)
+			setPixel(img, x+i, y-t, c)
+			setPixel(img, x+i, y+h-1+t, c)
 		}
 	}
 	for i := 0; i < h; i++ {
 		for t := 1; t <= thickness; t++ {
-			img.SetNRGBA(x-t, y+i, c)
-			img.SetNRGBA(x+w-1+t, y+i, c)
+			setPixel(img, x-t, y+i, c)
+			setPixel(img, x+w-1+t, y+i, c)
 		}
 	}
 }
@@ -613,9 +716,19 @@ func drawThick(img *image.NRGBA, x, y int, c color.NRGBA, thickness int) {
 	r := thickness / 2
 	for dy := -r; dy <= r; dy++ {
 		for dx := -r; dx <= r; dx++ {
-			img.SetNRGBA(x+dx, y+dy, c)
+			setPixel(img, x+dx, y+dy, c)
 		}
 	}
+}
+
+// setPixel sets a pixel, ignoring the ones outside the image: the outline is drawn
+// just outside the shape, which can be at the edge of the frame.
+func setPixel(img *image.NRGBA, x, y int, c color.NRGBA) {
+	b := img.Bounds()
+	if x < b.Min.X || y < b.Min.Y || x >= b.Max.X || y >= b.Max.Y {
+		return
+	}
+	img.SetNRGBA(x, y, c)
 }
 
 // floodFill gathers the 8-connected bright pixels starting at start.
@@ -651,7 +764,7 @@ func floodFill(lum []uint8, seen []bool, w, h int, start, threshold int) []int {
 
 // classify works out which shape a blob is by sweeping the angle it is viewed from and
 // comparing the resulting silhouette against a box, a circle and a triangle.
-func classify(blob []int, w int, lum []uint8, saturatedAt int) (Shape, bool) {
+func classify(blob []int, w int, lum []uint8) (Shape, bool) {
 	minX, minY, maxX, maxY := blob[0]%w, blob[0]/w, blob[0]%w, blob[0]/w
 	sumX, sumY := 0.0, 0.0
 	for _, p := range blob {
@@ -675,8 +788,16 @@ func classify(blob []int, w int, lum []uint8, saturatedAt int) (Shape, bool) {
 	if area == 0 {
 		return Shape{}, false
 	}
-	// How much of the blob is as bright as the brightest thing in the frame.
-	// Reflective tape blows the sensor out; the lit room around it does not.
+	// How much of the blob is as bright as the blob's own brightest pixel.
+	// Reflective tape is lit evenly across the marker and blows the sensor out;
+	// a blob that is bright in one corner and dim elsewhere is something else.
+	peak := 0
+	for _, p := range blob {
+		if int(lum[p]) > peak {
+			peak = int(lum[p])
+		}
+	}
+	saturatedAt := int(0.9 * float64(peak))
 	saturated := 0
 	for _, p := range blob {
 		if int(lum[p]) >= saturatedAt {
@@ -986,33 +1107,38 @@ func silhouette(blob []int, w int, angle float64) (chords, float64, bool) {
 
 // profileError compares a silhouette against the ideal outline of a shape. The outer
 // slices are skipped: a soft edged shape tapers there and every template does not.
+//
+// The ideal outline is measured over the whole silhouette though, so the skipped
+// slices still count for where they sit in it. Cutting them off first would put a
+// disc's arc against a half ellipse that does not reach zero at its ends, and the
+// disc would fit the triangle better than the circle.
 func profileError(c chords, t ShapeType) float64 {
 	values := c.values
-	margin := len(values) / 10
-	if margin > 0 && len(values)-2*margin >= 4 {
-		values = values[margin : len(values)-margin]
-	}
 	n := len(values)
 	if n == 0 {
 		return 1
 	}
+	start, end := 0, n
+	if margin := n / 10; margin > 0 && n-2*margin >= 4 {
+		start, end = margin, n-margin
+	}
 	if t == ShapeTriangle {
 		// A triangle reads as a straight ramp, whichever way up it is, so the test
 		// is how straight the silhouette is rather than a fixed slope.
-		return rampError(values)
+		return rampError(values[start:end])
 	}
 	sum := 0.0
-	for i, v := range values {
+	for i := start; i < end; i++ {
 		s := float64(i) / float64(n-1)
 		ideal := 1.0
 		if t == ShapeCircle {
 			d := 2*s - 1
 			ideal = math.Sqrt(math.Max(0, 1-d*d))
 		}
-		d := v - ideal
+		d := values[i] - ideal
 		sum += d * d
 	}
-	return math.Sqrt(sum / float64(n))
+	return math.Sqrt(sum / float64(end-start))
 }
 
 // rampError measures how far a silhouette is from a straight line.

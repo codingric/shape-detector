@@ -125,8 +125,7 @@ func detectOn(t *testing.T, img image.Image) []Shape {
 	lum, w, h := luminance(img)
 	work := topHat(lum, w, h, topHatRadius)
 	threshold, _ := otsuThreshold(work)
-	shapes, _ := findShapes(lum, work, w, h, threshold, DetectOptions{MinArea: 1, MaxShapes: 20, MinMatch: 0, MinContrast: 0})
-	return shapes
+	return keepShapes(findBlobs(lum, work, w, h, threshold, DetectOptions{MinArea: 1}), DetectOptions{MinArea: 1, MaxShapes: 20, MinMatch: 0, MinContrast: 0})
 }
 
 func TestClassifyShapes(t *testing.T) {
@@ -253,8 +252,8 @@ func TestDetectEndToEnd(t *testing.T) {
 	if res.Contrast < 0 || res.Contrast > 1 {
 		t.Errorf("contrast: got %v, want in 0..1", res.Contrast)
 	}
-	if res.Mask == nil {
-		t.Error("mask is nil")
+	if res.Image == nil {
+		t.Error("image is nil")
 	}
 }
 
@@ -272,8 +271,8 @@ func TestDetectNoShapes(t *testing.T) {
 	if res.Contrast < 0 || res.Contrast > 1 {
 		t.Errorf("contrast: got %v, want in 0..1", res.Contrast)
 	}
-	if res.Mask == nil {
-		t.Error("mask is nil")
+	if res.Image == nil {
+		t.Error("image is nil")
 	}
 }
 
@@ -341,6 +340,17 @@ func TestDetectNightFixtureAllShapes(t *testing.T) {
 		}
 	}
 
+	// All three have to come out as detected shapes, not just be reported.
+	seen := map[string]bool{}
+	for _, d := range res.Detected {
+		seen[d] = true
+	}
+	for _, w := range []string{"box", "circle", "triangle"} {
+		if !seen[w] {
+			t.Errorf("%s was not detected: %v", w, res.Detected)
+		}
+	}
+
 	// The lit band along the top of the frame is not a shape and must not be
 	// reported as one.
 	for _, s := range res.Shapes {
@@ -374,23 +384,23 @@ func TestDetectDrawsShapes(t *testing.T) {
 		t.Fatalf("expected 1 shape, got %d: %+v", len(res.Shapes), res.Shapes)
 	}
 
-	mask, ok := res.Mask.(*image.NRGBA)
+	out, ok := res.Image.(*image.NRGBA)
 	if !ok {
-		t.Fatalf("mask is a %T, want an NRGBA", res.Mask)
+		t.Fatalf("image is a %T, want an NRGBA", res.Image)
 	}
-	// The drawing is coloured; the thresholded pixels are not.
+	// The outline is coloured; the frame it was drawn on is not.
 	coloured := 0
-	bounds := mask.Bounds()
+	bounds := out.Bounds()
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			r, g, b, _ := mask.At(x, y).RGBA()
+			r, g, b, _ := out.At(x, y).RGBA()
 			if r != g || g != b {
 				coloured++
 			}
 		}
 	}
 	if coloured == 0 {
-		t.Error("no shape was drawn on the mask")
+		t.Error("no shape was drawn on the image")
 	}
 
 	// The outline is drawn just outside the shape, so the white patch inside it is
@@ -398,7 +408,7 @@ func TestDetectDrawsShapes(t *testing.T) {
 	shape := res.Shapes[0]
 	edge := 0
 	for x := shape.X; x < shape.X+shape.W; x++ {
-		r, g, b, _ := mask.At(x, shape.Y).RGBA()
+		r, g, b, _ := out.At(x, shape.Y).RGBA()
 		if r != g || g != b {
 			edge++
 		}
@@ -410,7 +420,7 @@ func TestDetectDrawsShapes(t *testing.T) {
 	// And the outline is there, three pixels thick, just outside it.
 	edge = 0
 	for x := shape.X; x < shape.X+shape.W; x++ {
-		r, g, b, _ := mask.At(x, shape.Y-1).RGBA()
+		r, g, b, _ := out.At(x, shape.Y-1).RGBA()
 		if r != g || g != b {
 			edge++
 		}

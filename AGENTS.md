@@ -103,15 +103,16 @@ Request body:
   straight back in. **When `image` is set, `url` is not fetched at all** — and on
   `/detect` there is no exposure to hunt for, because there is no camera to re-shoot.
 - `min_area` — smallest blob to report, in pixels. Default 150.
-- `level` — optional fixed brightness threshold (0..1). Omit it for the automatic one.
+- `level` — optional fixed brightness threshold (0..1). Omit it and the service reads the
+  frame at a few thresholds of its own and keeps the one that shows the most tape.
 - `max_shapes` — most shapes to report. Default 20.
 - `min_match` — how well a blob has to fit the shape it was called to be reported.
   Default 0.5. A blob that fits nothing well is not a shape.
-- `min_saturation` — how much of a blob has to be as bright as the brightest thing in
-  the frame to be reported. Default 0.2. At night the tape blows the sensor out and the
-  room does not, so this is what separates them; in daylight the tape is *not* the
-  brightest thing in the room, so this filter turns the whole frame into "no shapes",
-  which is the safe answer.
+- `min_saturation` — how much of a blob has to be as bright as the blob's own brightest
+  pixel to be reported. Default 0, which turns the filter off. The tape is lit unevenly
+  — it has a hot core and a soft edge — and a light in the room can be brighter than the
+  tape, so this filter used to throw away real tape. The match and contrast filters do
+  the work of telling tape from junk.
 - `min_contrast` — how much brighter a blob has to be than the ring of pixels around it
   to be reported. Default 2.0. The tape is a reflector, so it stands out from whatever it
   is stuck to, day or night (about 3× at night).
@@ -124,18 +125,22 @@ Response body:
 ```json
 {
   "shapes": [
-    { "type": "circle", "confidence": 0.33, "match": 0.85, "saturation": 0.76,
-      "x": 454, "y": 338, "w": 20, "h": 18, "area": 305,
-      "center_x": 463.0, "center_y": 346.5 }
+    { "type": "box", "confidence": 0.81, "match": 0.99, "saturation": 0.01, "contrast": 10.13,
+      "x": 400, "y": 278, "w": 29, "h": 27, "area": 723,
+      "center_x": 412.0, "center_y": 291.0 },
+    { "type": "circle", "confidence": 0.55, "match": 0.94, "saturation": 0.00, "contrast": 17.20,
+      "x": 510, "y": 284, "w": 23, "h": 19, "area": 332,
+      "center_x": 520.0, "center_y": 293.0 },
+    { "type": "triangle", "confidence": 0.77, "match": 0.95, "saturation": 0.00, "contrast": 6.25,
+      "x": 264, "y": 280, "w": 19, "h": 20, "area": 220,
+      "center_x": 273.0, "center_y": 289.0 }
   ],
-  "detected": [
-    { "type": "box", "confidence": 0.59, "x": 402, "y": 280, "w": 31, "h": 27 },
-    { "type": "triangle", "confidence": 0.81, "x": 356, "y": 336, "w": 20, "h": 17 }
-  ],
-  "exposure": { "initial": {"aec": 208, "ir": 255}, "final": {"aec": 408, "ir": 255},
-                 "attempts": 1, "adjusted": true, "score": 1.97 },
-  "threshold": 178,
-  "contrast": 0.71,
+  "detected": ["box", "circle", "triangle"],
+  "exposure": { "initial": {"aec": 208, "contrast": -2, "ir": 255},
+                "final": {"aec": 408, "contrast": -2, "ir": 170},
+                "attempts": 2, "adjusted": true, "score": 3.77 },
+  "threshold": 38,
+  "contrast": 0.575,
   "image": "data:image/jpeg;base64,..."
 }
 ```
@@ -143,18 +148,25 @@ Response body:
 - `shapes[].type` — `box`, `circle` or `triangle`.
 - `shapes[].confidence` — 0..1, how far ahead the winning template was.
 - `shapes[].match` — 0..1, how well the blob fitted the shape it was called.
-- `shapes[].saturation` — 0..1, how much of the blob is as bright as the brightest thing
-  in the frame.
+- `shapes[].saturation` — 0..1, how much of the blob is as bright as the blob's own
+  brightest pixel.
 - `shapes[].contrast` — how much brighter the blob is than the ring of pixels around it
   (about 3 for the tape at night).
 - `shapes[].x/y/w/h` — bounding box in the frame's pixel coordinates, `area` — blob size.
-- `detected` — the shapes the service is **sure** about, as a plain list: everything with
-  a confidence over 0.5, with no scores on it. The disc in the example above is missing
-  from it because a 19 pixel disc is a blurry disc and the classifier is not certain of
-  it; the other two are in.
-- `image` — the thresholded frame with **the detected shapes drawn on it**: the outline
-  of each reported shape in a colour of its own (green box, blue circle, orange
-  triangle), three pixels thick. Anything left white and unoutlined was not a shape.
+- `shapes[].center_x/center_y` — the middle of the blob, which is what to map back to a bin.
+- `detected` — the shapes the service is **sure** about, as a plain list of names:
+  everything with a confidence over 0.5, with no scores on it. A small disc is a blurry
+  disc, so it comes out with a lower confidence than the square and the triangle, and it
+  can drop out of this list while still being in `shapes`.
+- `threshold` — the brightness the frame was read at, 0..255.
+- `contrast` — 0..1, how cleanly that threshold splits the frame.
+- `image` — **the frame that was used**, as a base64 JPEG, with **the detected shapes
+  drawn on it**: the outline of each reported shape in a colour of its own (green box,
+  blue circle, orange triangle), three pixels thick. This is the picture the shapes were
+  read from, so a caller can see what the service saw. Anything bright in it that is not
+  outlined was not a shape.
+- `exposure` — what the hunt did: the camera's settings before and after, how many rounds
+  it took and the score of the frame it kept.
 
 The service reports **every** shape it finds; mapping a shape back to a bin is the
 caller's job (use `center_x`/`center_y`).
@@ -170,9 +182,15 @@ caller's job (use `center_x`/`center_y`).
 2. **Threshold** — the top hat is split with **Otsu's method**: the threshold that best
    separates the pixels into two classes. The same split is scored as `contrast` (0..1) —
    how cleanly the tape stands out from the background.
-3. **Components** — pixels above the threshold are grouped into 8-connected blobs; blobs
+3. **Read it again, lower** — Otsu splits the frame into the *big* bright things and the
+   rest, so a marker that catches the light only weakly falls on the wrong side of the
+   split and is lost. The frame is therefore read again at a few lower thresholds, and
+   the reading that shows the most tape wins; the threshold that won is the one reported.
+   The junk that comes with the lower thresholds is thrown out by the match and contrast
+   filters.
+4. **Components** — pixels above the threshold are grouped into 8-connected blobs; blobs
    smaller than `min_area` are dropped.
-4. **Classify** — for each blob, the classifier sweeps the viewing angle in 5° steps and
+5. **Classify** — for each blob, the classifier sweeps the viewing angle in 5° steps and
    slices the blob, measuring the chord length of every slice. That silhouette is
    compared against three ideal outlines — a box (constant chord), a circle
    (semi-ellipse) and a triangle (a straight ramp, either way up). Three more measures
@@ -189,14 +207,40 @@ caller's job (use `center_x`/`center_y`).
    The best angle wins per template, and the best template wins overall; `confidence`
    is the gap to the runner-up.
 
+   The outer slices are left out of the comparison, because a soft edged shape tapers
+   there and every template does not. The ideal outline is still measured over the
+   whole silhouette though, so a disc is measured against the arc it really is and not
+   against a half ellipse that has been cut short.
+
 ### Camera exposure
 
-`exposure` is optional. Without it the service takes one frame and works with it. With
-it, the service moves the camera's settings around — its exposure time, the brightness of
-its IR light — and keeps the frame that scores best. That is how it copes with daylight
-and night, where the right settings are completely different.
+The camera is given by its snapshot URL and the service works out how to drive it. If
+the camera is an **ESPHome device** — an ESP32 camera running ESPHome serves its
+snapshot on port 8081 and its entities on the web server on port 80 — the service asks
+that web server what it can do and hunts through it on its own:
 
-The spec is supplied by the caller so the camera can be anything: a plain REST API, a
+| Channel | What it is | Range |
+|---|---|---|
+| `aec` | the exposure time | 60–1200, in steps of 200 |
+| `ir` | the brightness of the IR light | 0–255, in steps of 85 |
+| `contrast` | the camera's own contrast | −2–2, in steps of 1 |
+
+The IR light is turned on for the hunt (the tape only shines when it is lit by IR) and
+the camera is put back the way it was found afterwards: the exposure time and the
+contrast to the values they had, the exposure mode back on automatic, and the IR light
+back off if it was off. The hunt takes `1 + 2 × channels × tries` snapshots — 13 with the
+settings above — and costs about eight seconds.
+
+The frames are scored by **how much tape comes out of them**: the confidence of the
+shapes the caller expects, plus how much brighter the best shape-like thing in the
+frame is than the ring around it. The score is deliberately not how bright the frame
+is: a brighter frame separates well but lifts the background with it, and the tape ends
+up no clearer than before.
+
+A camera that is not an ESPHome device is used as it is: one frame, no hunt. A caller
+who wants to drive such a camera themselves — or who wants Home Assistant with a token
+in the headers — supplies the `exposure` spec instead, and the service follows it. The
+spec is supplied by the caller so the camera can be anything: a plain REST API, a
 custom service, or Home Assistant with a token.
 
 ```json
@@ -243,11 +287,12 @@ The hunt tries each channel one step up and one step down from where it is, keep
 frame that scores best, and puts the camera back where that frame was taken. It costs
 `1 + 2 * channels * tries` snapshots.
 
-**What a frame is scored on** matters more than it looks. With no `expect` in the request
-the score is how cleanly the frame splits into two, which is a poor guide: a brighter
-frame separates well but lifts the background with it, and the tape ends up no clearer
-than before. With `expect` set, the score is the summed confidence of the expected
-shapes — the frame where the tape comes out best is the one that is kept.
+**What a frame is scored on** matters more than it looks: it is how much tape comes out
+of the frame, not how bright the frame is. A brighter frame separates well but lifts
+the background with it, and the tape ends up no clearer than before. With `expect` set
+the score is the summed confidence of the expected shapes plus how much the brightest
+shape-like thing in the frame stands out from its surroundings; without it, only the
+second part counts.
 
 ### This camera (ESPHome on an ESP32-S3)
 
@@ -281,118 +326,82 @@ Three quirks of the camera, all found by testing against it:
 The camera's `ae_level: 2` and `horizontal_mirror: True` in its config mean the frame is
 mirrored and the sensor's own exposure level is already turned up.
 
-## The pipeline (`service/service.go`)
-
-`Analyze()` runs the stages in order and drops a debug JPEG of each stage in the working
-directory.
-
-1. **Download** (`Download`) — `GET` the URL with `InsecureSkipVerify` TLS (the camera uses
-   a self-signed cert). Rejects bodies under 100 bytes, decodes the image. Fails if the
-   body is not a decodable image, so an HTML error page from the camera shows up as
-   "failed to decode image".
-2. **Adjust** (`Adjust`) — the IR trick. Grayscale, then find the **max brightness** in
-   the frame and set the midpoint at `max/2 * 1.1`, applying `AdjustSigmoid(midpoint, 40)`.
-   Sigmoid pushes everything above the midpoint toward white and everything below toward
-   black, so the IR-lit tape saturates to white and the unlit background drops out.
-3. **Mask** (`Mask`) — builds a new all-black image the size of the snapshot. For each
-   zone it crops the adjusted image to the zone rectangle, takes the ~70th percentile of
-   that crop's pixel brightness (see `Median` below), floors the midpoint at `0.3`, and
-   applies `AdjustSigmoid(midpoint, 100)` to the crop. The lit strip inside the zone goes
-   white, the rest of the zone goes dark. The crop is pasted onto the black canvas at the
-   zone's original position — so the final image is a black frame with one bright
-   rectangle per zone.
-4. **Analyze** (in `Analyze`) — for each zone, crop the **masked** image to the zone
-   rectangle, count pixels whose mean brightness is `> 0.5`, and compare that count with
-   `zone.threshold`. `count > threshold` → present (`true`), otherwise `false`.
-
-Note the code comment in `Mask` mentioning "standard luminance formula 0.299R + 0.587G +
-0.114B" is wrong — the code uses a plain mean of R, G and B. Same in `Analyze`.
-
-`Median[T]` in `service.go` is **not a median**: it sorts and returns the element at index
-`int(len*0.7)`, i.e. the ~70th percentile. The name is misleading; the intent is "only the
-brightest ~30% of the zone becomes white", which is what isolates the tape strip.
+**The IR light does not light the scene.** The entity flips to `ON` and the frame does
+not change: at a long exposure the frame with the IR on and the frame with it off have
+the same mean brightness, and the difference between the two frames is smaller than the
+difference between two frames taken one second apart with the same settings. The camera
+has no IR-cut filter and its lens passes IR, so the light should reach the tape — so
+either the `light.ir_led` output is not wired to the illuminator, or the illuminator
+needs a separate enable. Until that is sorted out, the tape only shines at night, when
+the IR is the only light there is.
 
 ## Working in this repo
 
 ```bash
 go build ./...          # build
-go vet ./...            # vet (one known warning: WriteTo signature, see below)
+go vet ./...            # vet
 go test ./...           # unit tests
 go run ./cmd/main.go -port 8080
-curl -X POST localhost:8080/analyze -d @payload.json
-curl -X POST localhost:8080/detect  -d @payload-shapes.json
+curl -X POST localhost:8080/detect -d @payload-shapes.json
+LOG_LEVEL=debug go run ./cmd/main.go -port 8080   # with the debug logs
 ```
 
-There are unit tests in `service/` (`detect_test.go`, `exposure_test.go`) and no lint
-config. A behavioural change here should come with at least one focused test — the image
-maths is easy to break silently.
+There are unit tests in `service/` (`detect_test.go`, `esphome_test.go`,
+`exposure_test.go`) and no lint config. A behavioural change here should come with at
+least one focused test — the image maths is easy to break silently.
 
-Debugging a false positive/negative? Look at the three JPEGs left in the working directory:
-`original.jpeg` (what the camera saw), `adjusted.jpeg` (after the IR contrast step),
-`masked.jpeg` (the black frame with one bright rectangle per zone). If the bright
-rectangle is not inside the requested zone, the coordinates are wrong — in the committed
-sample the `red` zone's tape sits a few pixels below the zone's bottom edge, so some lit
-pixels are clipped. If the rectangle is there but dim, the `Adjust` midpoint or the `Mask`
-percentile needs tuning.
-
-Size the threshold against the **lit tape area, not the zone area**: the tape strip is
-narrower than the zone rectangle, so a zone can be mostly black and still be "present".
+Debugging a false positive/negative? The service logs every blob it classifies at
+`LOG_LEVEL=debug`, with the scores that decided it: the shape it was called, its
+confidence, match, saturation and contrast, where it is in the frame, and which filter
+dropped it. The `image` field of the response is the frame the shapes were read from,
+with the reported shapes outlined on it, so what the service saw can be looked at
+directly.
 
 ## Known constraints (do not build on these)
 
-- **`Analyze()` panics on error** instead of returning it. `Download`/`Adjust`/`Mask`
-  failures panic inside the handler, so net/http recovers it and the client gets a dropped
-  connection instead of a `500`. The 500 path in `server.go` is effectively unreachable for
-  those failures.
-- **No request timeout and no cancellation.** The `ctx` passed to `NewImageService` is
-  dropped on the floor (never stored), the HTTP client has no timeout, and the response
-  body size is unbounded — a hanging or hostile camera URL hangs the request forever.
+- **No request timeout and no cancellation.** The HTTP client has a 10 second timeout per
+  call, but the exposure hunt makes many of them, so a request against a slow camera
+  runs for as long as the hunt takes.
 - **The URL is an SSRF vector.** It is fetched server-side with TLS verification disabled
   and no allowlist, so it can reach internal hosts and cloud metadata endpoints.
-- **`SaveAs` writes `original.jpeg` / `adjusted.jpeg` / `masked.jpeg` into the process
-  working directory on every request.** Concurrent requests clobber each other's files and
-  nothing ever cleans them up.
 - **The download response status code is never checked** — only the byte count and whether
   it decodes as an image.
-- **Coordinates are not validated** against the image bounds; out-of-range values produce
-  empty crops and a `false` detection rather than an error.
-- **`WriteTo(io.Writer) error`** conflicts with the `io.WriterTo` convention
-  (`WriteTo(w) (int64, error)`), which is what `go vet` reports.
-- **The threshold is an absolute pixel count**, so it has to be retuned whenever the
-  resolution, camera angle, zone size or exposure changes. It is not scale-invariant.
+- **The hunt moves the camera.** It changes the exposure time, the IR light and the
+  contrast, and puts them back afterwards. The camera is shared: nothing else should be
+  using it while a request is in flight, and the hunt takes 13 snapshots.
+- **The exposure hunt is not repeatable.** The camera's frames differ from one to the
+  next, so two hunts can end on different frames and report different shapes. The tape
+  is in the frame either way; the confidence of a small disc is what moves.
+- **The threshold is an absolute brightness**, so it has to be retuned whenever the
+  resolution, the camera angle or the exposure changes. It is not scale-invariant.
 
 ### Shape detection (`/detect`)
 
 - **Only three shapes are known** — box, circle, triangle — and the tape is assumed to be
   a **filled** shape. An outline-only sticker is not recognised.
-- **The filters are tuned for night.** `min_saturation` compares a blob against the
-  brightest pixel in the frame, so it survives a change of exposure, but in daylight the
-  tape is not the brightest thing in the room and may be dropped. Lower `min_saturation`
-  if the daylight frames go missing.
-- **Daylight is a different problem, and it is not an exposure problem.** The camera's
-  automatic exposure drives a sunlit scene into the ISP's highlight compression: the tape
-  (254), the sunlit bin face (221) and the band of sunlight on the wall (250) all land on
-  top of each other, and the tape's silhouette is gone. Shortening the exposure fixes
-  that part — at AEC 80–160 the clipping drops from 13% of the frame to under 1% and the
-  tape separates from its surroundings by 130–150 levels instead of 58 — and the exposure
-  hunt now finds that on its own, by scoring a frame with no shapes in it by how much its
-  brightest small thing stands out. But the tape then merges with the sunlit bin face, so
-  the frames still report **no shapes** in daylight. That is deliberate: `min_saturation`
-  rejects them, because the tape is not the brightest thing in a sunlit room, and a
-  wrong answer is worse than no answer. Until there is a detector that can read a
-  16-level bump against a sunlit panel, gate the checks on the light level: the camera's
-  `sensor.brightness` ADC reads about 3% at night and 90% in daylight.
 - **The markers have to be smaller than the top hat window** (41 pixels). If the camera
   moves closer and the tape grows past that, it vanishes from the top hat and nothing is
   reported at all — raise `topHatRadius` if that happens.
-- **The filters drop the junk by default.** `min_match` and `min_saturation` throw away
+- **The filters drop the junk by default.** `min_match` and `min_contrast` throw away
   the lit ceiling band and the reflections that are not tape, so a night frame comes back
-  with just the markers. Lower them (or set `min_saturation` to 0) to see every blob.
+  with just the markers. Lower them to see every blob.
 - **A square rotated ~45° is genuinely ambiguous** with a triangle: seen along one
   direction their silhouettes are identical. The fill prior breaks the tie, but expect a
   low confidence there.
 - **Occlusion and shapes cut off by the frame edge** change the fill ratio and can flip
   the classification. That is what `min_area` and the confidence value are for.
+- **A small disc is a blurry disc.** Its confidence sits near the 0.5 that `detected`
+  needs, so it can be in `shapes` and out of `detected` from one request to the next.
+- **Daylight is a different problem, and it is not an exposure problem.** The camera's
+  automatic exposure drives a sunlit scene into the ISP's highlight compression: the tape
+  (254), the sunlit bin face (221) and the band of sunlight on the wall (250) all land on
+  top of each other, and the tape's silhouette is gone. Shortening the exposure helps
+  that part, but the tape then merges with the sunlit bin face, so the daylight frames
+  still report **no shapes**: the tape is not brighter than the face it is stuck to, and
+  the contrast filter rejects it. A wrong answer is worse than no answer. Until there is
+  a detector that can read a 16-level bump against a sunlit panel, gate the checks on the
+  light level: the camera's `sensor.brightness` ADC reads about 3% at night and 90% in
+  daylight.
 - **The exposure hunt costs camera snapshots** — `1 + 2 * channels * tries` of them,
   plus the settle time after every change. It keeps the frame with the best score, and
   leaves the camera on the settings that produced it.
@@ -405,9 +414,8 @@ narrower than the zone rectangle, so a zone can be mostly black and still be "pr
 - **The automatic threshold follows the frame's brightness.** Re-encode the frame, or change
   its exposure, and the threshold moves with it — enough to merge neighbouring blobs into
   one. `min_area` and the confidence value are the guard rails against that.
-- **Tape that is stuck to something dimmer merges with it.** The threshold floor keeps
-  dim surroundings out, but a bright patch touching a bright surface is one blob, not
-  two. That is what `fixtures/bins_night_square_only.jpg` shows: the tape on its own is
-  a clean square, but a lower threshold pulls in the label below it.
-- **`/detect` writes nothing to the working directory**, unlike `/analyze`, which still
-  dumps its three debug JPEGs.
+- **Tape that is stuck to something dimmer merges with it.** A bright patch touching a
+  bright surface is one blob, not two. That is what `fixtures/bins_night_square_only.jpg`
+  shows: the tape on its own is a clean square, but a lower threshold pulls in the label
+  below it.
+- **`/detect` writes nothing to the working directory.**

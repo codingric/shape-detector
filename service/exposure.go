@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"io"
@@ -11,6 +12,7 @@ import (
 	neturl "net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -145,7 +147,15 @@ func captureFrame(ctx context.Context, url string, spec *ExposureSpec, score fun
 					log.Warn().Err(err).Msg("Frame fetch failed")
 					continue
 				}
-				if s > bestScore {
+				kept := s > bestScore
+				log.Debug().
+					Str("channel", ch.Name).
+					Int("value", target).
+					Float64("score", s).
+					Float64("best", bestScore).
+					Bool("kept", kept).
+					Msg("Exposure frame scored")
+				if kept {
 					best, bestScore = img, s
 					values[ch.Name] = target
 					info.Adjusted = true
@@ -362,18 +372,18 @@ func (e *exposureController) call(ctx context.Context, c ExposureCall, value *in
 
 // do sends a request, retrying once. The camera drops connections when it is busy
 // taking frames, and a dropped connection is not a reason to fail the whole request.
+// A refused connection is not worth waiting for: nothing is listening there.
 func (e *exposureController) do(req *http.Request) (*http.Response, error) {
-	var resp *http.Response
-	var err error
-	for attempt := 0; attempt < 2; attempt++ {
-		resp, err = e.client.Do(req)
-		if err == nil {
-			return resp, nil
-		}
-		log.Debug().Err(err).Msg("Exposure call dropped, retrying")
-		time.Sleep(250 * time.Millisecond)
+	resp, err := e.client.Do(req)
+	if err == nil {
+		return resp, nil
 	}
-	return nil, err
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return nil, err
+	}
+	log.Debug().Err(err).Msg("Exposure call dropped, retrying")
+	time.Sleep(250 * time.Millisecond)
+	return e.client.Do(req)
 }
 
 // substituteValue replaces a {{value}} placeholder with the current exposure value.
