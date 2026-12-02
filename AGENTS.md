@@ -3,88 +3,68 @@
 ## What this program is
 
 A Go HTTP service for a **smart bin rack**. A camera watches bins standing in fixed,
-known positions. Each bin carries a strip of **IR-reflective tape**; the camera emits IR
-light, the tape returns it to the lens, so a bin that is *present* shows up as a bright
-rectangle inside its known zone.
+known positions. Each bin carries a piece of **IR-reflective tape** — a square, a
+triangle, a disc — and the camera emits IR light, the tape returns it to the lens, so
+the tape shows up as a bright shape in the frame.
 
-The service turns "is that bin in its slot?" into a boolean per zone.
+The service answers *what shape is the tape in this frame*, and how sure it is about it.
 
-- Bin positions are fixed and known → the caller sends one **zone** (a rectangle in image
-  coordinates) per expected bin.
 - The request carries a **URL of a camera snapshot** → the service downloads it.
-- The snapshot is adjusted so IR-lit tape reads as pure white and everything else as black.
-- Each zone becomes a rectangle in the processed image; a rectangle that lights up is a
-  bin that is present.
-- The request carries a **threshold** per zone: the number of white pixels that must
-  appear inside the zone for it to count as present.
-- The response says which zones are present and which are not.
+- The frame is flattened to a luminance plane and only what is **brighter than its
+  surroundings** is kept — the top hat, so the tape survives whether the room is dark
+  or sunlit.
+- The bright pixels are grouped into blobs, and each blob is compared against a box, a
+  circle and a triangle.
+- The response says which shapes were found, where they are in the frame, and how sure
+  the service is about each one.
 
 ```
-camera snapshot (URL)  ──▶ download ──▶ grayscale + sigmoid ──▶ per-zone mask ──▶ count white px
-                                                                                        │
-                     { "detections": {"red": true, "yellow": false, ...} } ◀── threshold compare
+camera snapshot (URL)  ──▶ luminance ──▶ top hat ──▶ threshold ──▶ blobs ──▶ classify
+                                                                                    │
+                  { "shapes": [...], "detected": ["box", "circle"] } ◀── confidence
 ```
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `cmd/main.go` | Entry point. `-port` flag (default `8080`), sets zerolog global level to Debug, calls `server.StartServer`. |
-| `server/server.go` | HTTP layer. `POST /analyze` → JSON, `POST /masked` → JPEG, `POST /detect` → JSON. Decodes the request, maps zones to `service.IAZone`, calls the service. |
-| `service/service.go` | Zone-based image work. `ImageService` implements the `ImageAnalyzer` interface: `Download`, `Adjust`, `Mask`, `Analyze`, `SaveAs`, `WriteTo`, `Base64`. |
-| `service/detect.go` | Shape-based detection (new). Otsu thresholding, connected components, and the box/circle/triangle classifier behind `POST /detect`. |
-| `service/exposure.go` | Camera exposure control (new). The caller-supplied exposure spec, the HTTP driver behind it, and the hunt for the frame with the best contrast. |
-| `payload.json` | Example `/analyze` request body (points at `http://seeed-bincam:8081/`, three zones: red/yellow/green). |
+| `cmd/main.go` | Entry point. `-port` flag (default `8080`), sets the zerolog global level from `LOG_LEVEL`, calls `server.StartServer`. |
+| `server/server.go` | HTTP layer. `POST /detect` → JSON. Decodes the request, calls the service, writes the shapes back. |
+| `service/detect.go` | Shape detection. Otsu thresholding, connected components, and the box/circle/triangle classifier behind `POST /detect`. |
+| `service/esphome.go` | The ESPHome camera. Works out what the camera can be driven with, and builds the exposure spec for the hunt. |
+| `service/exposure.go` | Camera exposure control. The caller-supplied exposure spec, the HTTP driver behind it, and the hunt for the frame with the best score. |
 | `payload-shapes.json` | Example `/detect` request body, driving the exposure through the camera's own API. |
 | `payloads/` | More request bodies to post, with a `README.md` and a `post.sh` that runs them all against a running server. |
-| `fixtures/` | Real frames from the camera: `bins_night_square_only.jpg` (one square of tape), `bins_night_all_shapes.jpg` (a square, a triangle and a disc), and the daylight pair `bins_day_autexposure.jpg` (the camera's own exposure, where the sun has washed the tape out) and `bins_day_short_exposure.jpg` (the same scene at AEC 80, where the tape separates from the sunlit bin face by 130 levels). The tests use them and skip if they are missing. |
+| `fixtures/` | Real frames from the camera: `bins_night_square_only.jpg` (one square of tape), `bins_night_all_shapes.jpg` (a square, a triangle and a disc), and the daylight pair `bins_day_autexposure.jpg` (the camera's own exposure, where the sun has washed the tape out) and `bins_day_short_exposure.jpg` (the same scene at AEC 80). The tests use them and skip if they are missing. |
 | `Dockerfile` | Multi-stage Alpine build → single static binary, `EXPOSE 8080`. |
 | `.github/workflows/docker-publish.yml` | On push to `main`, builds and pushes the `linux/arm64` image to GHCR. |
 | `.github/agents/go-code-review.agent.md` | A code-review agent definition. Keep it in sync when the service's shape changes. |
 | `manifest.yaml` | Kubernetes Service: port 80 → targetPort 8080. |
-| `original.jpeg`, `adjusted.jpeg`, `masked.jpeg` | Debug dumps written to the working directory by every request (both endpoints run the full pipeline). Untracked. |
 
 ## HTTP API
 
-Request body (both endpoints):
+One endpoint: `POST /detect`. It takes a camera snapshot (by URL or inline), finds the
+reflective tape in it, and reports the shapes. See "Shape detection" below for the
+request and the response.
 
-```json
-{
-  "url": "http://seeed-bincam:8081/",
-  "image": "data:image/jpeg;base64,...",
-  "zones": [
-    { "name": "red", "threshold": 150, "coords": [297, 271, 354, 302] }
-  ]
-}
-```
+## Logging
 
-- `url` — camera snapshot URL, fetched with `GET`.
-- `image` — the frame inline, base64. Raw base64 or a `data:image/jpeg;base64,...` data
-  URL both work; the value the service returns in its own `image` field can be fed
-  straight back in. **When `image` is set, `url` is not fetched at all** — and on
-  `/detect` there is no exposure to hunt for, because there is no camera to re-shoot.
-- `zones[].name` — the key in the response map (e.g. `"red"`).
-- `zones[].coords` — `[x1, y1, x2, y2]` in **pixel coordinates of the downloaded image**,
-  top-left origin. The zone must line up with where that bin's tape appears.
-- `zones[].threshold` — **absolute count of white pixels** inside the zone (not a ratio,
-  not a percentage). `150` means "150 white pixels or more".
+The log level comes from the **`LOG_LEVEL` environment variable** — `trace`, `debug`,
+`info` (the default), `warn`, `error`. An unusable value falls back to `info` and says
+so in the log. The level is read once at startup, so changing it means a restart.
 
-`POST /analyze` response:
+At `debug` the service logs every blob it classifies: the shape it was called, its
+confidence, match, saturation and contrast, where it is in the frame and how big it is
+— and, when a blob was dropped, which filter dropped it and what the limit was. The
+exposure hunt logs every frame it scores: the channel, the value it set, the score and
+whether that frame was kept.
 
-```json
-{
-  "detections": { "red": true, "yellow": false },
-  "image": "data:image/jpeg;base64,..."
-}
-```
-
-`image` is the base64 data URL of the **masked** image — the same picture `POST /masked`
-returns as raw JPEG. It is there so a caller can eyeball what the service saw.
+The exposure spec is **never logged** — it carries the caller's credentials.
 
 ## Shape detection — `POST /detect`
 
-The zone-based endpoint above asks *is there something in this rectangle*. `/detect` asks
-*what shape is the reflective tape in this frame* — no zones, so no misalignment to tune.
+The service looks at the whole frame: *what shape is the reflective tape in this
+frame* — no zones, so no misalignment to tune.
 
 Request body:
 
