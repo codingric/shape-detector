@@ -91,13 +91,21 @@ func captureFrame(ctx context.Context, url string, spec *ExposureSpec, score fun
 
 	ctrl := &exposureController{spec: *spec, client: &http.Client{Timeout: 10 * time.Second}}
 
+	settle := time.Duration(spec.SettleMS) * time.Millisecond
+	if settle <= 0 {
+		settle = 800 * time.Millisecond
+	}
+
 	// Prepare calls run once before the hunt, e.g. to switch the camera out of
-	// automatic exposure so the value we set is the one it uses.
+	// automatic exposure so the value we set is the one it uses, and any automatic
+	// mode off so it is not adjusting while we are measuring.
 	for _, prepare := range spec.Prepare {
 		if _, err := ctrl.call(ctx, prepare, nil); err != nil {
 			return nil, nil, fmt.Errorf("exposure prepare: %w", err)
 		}
 	}
+	// Let the mode changes take effect before reading the current values.
+	time.Sleep(settle)
 
 	values := map[string]int{}
 	for _, ch := range spec.Channels {
@@ -112,10 +120,6 @@ func captureFrame(ctx context.Context, url string, spec *ExposureSpec, score fun
 	tries := spec.Tries
 	if tries <= 0 {
 		tries = 1
-	}
-	settle := time.Duration(spec.SettleMS) * time.Millisecond
-	if settle <= 0 {
-		settle = 500 * time.Millisecond
 	}
 
 	// The camera restarts its sensor when its settings change, so let it settle

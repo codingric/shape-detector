@@ -34,7 +34,7 @@ const (
 	espHomeContrastStep = 1
 	// How long the camera is given to settle after a change, and how many rounds
 	// the hunt makes over the channels.
-	espHomeSettleMS = 400
+	espHomeSettleMS = 800
 	espHomeTries    = 2
 )
 
@@ -67,18 +67,37 @@ func espHomeSpecAt(ctx context.Context, base string) *ExposureSpec {
 
 	spec := &ExposureSpec{SettleMS: espHomeSettleMS, Tries: espHomeTries}
 
-	// The camera only uses the exposure time it is given when it is out of
-	// automatic mode, so switch it out and back again when the hunt is done.
+	// All automatic modes are switched off for the hunt so the camera is not still
+	// adjusting while we are measuring exposure scores, and put back the way they
+	// were afterwards. The mode restores come last, after any numeric value has
+	// been written back while the camera is still in manual.
+	var restoreModes []ExposureCall
+
+	// The exposure time is only used when the camera is out of automatic mode.
 	if _, ok := espHomeEntity(ctx, ctrl, base+"select/aec_mode"); ok {
 		spec.Prepare = append(spec.Prepare, ExposureCall{
 			URL:    base + "select/aec_mode/set",
 			Method: http.MethodPost,
 			Query:  map[string]string{"option": "Manual"},
 		})
-		spec.Restore = append(spec.Restore, ExposureCall{
+		restoreModes = append(restoreModes, ExposureCall{
 			URL:    base + "select/aec_mode/set",
 			Method: http.MethodPost,
 			Query:  map[string]string{"option": "Auto"},
+		})
+	}
+
+	// Automatic gain would keep adjusting while we measure; hold it still.
+	if ent, ok := espHomeEntity(ctx, ctrl, base+"select/agc_mode"); ok {
+		spec.Prepare = append(spec.Prepare, ExposureCall{
+			URL:    base + "select/agc_mode/set",
+			Method: http.MethodPost,
+			Query:  map[string]string{"option": "Manual"},
+		})
+		restoreModes = append(restoreModes, ExposureCall{
+			URL:    base + "select/agc_mode/set",
+			Method: http.MethodPost,
+			Query:  map[string]string{"option": modeState(ent, "Auto")},
 		})
 	}
 
@@ -148,11 +167,24 @@ func espHomeSpecAt(ctx context.Context, base string) *ExposureSpec {
 		})
 	}
 
+	spec.Restore = append(spec.Restore, restoreModes...)
+
 	log.Info().
 		Str("camera", base).
 		Int("channels", len(spec.Channels)).
 		Msg("ESPHome camera found, the exposure will be hunted")
 	return spec
+}
+
+// modeState is a mode select's current setting, falling back to def when unknown.
+func modeState(ent map[string]any, def string) string {
+	if v, ok := ent["state"].(string); ok && v != "" {
+		return v
+	}
+	if v, ok := ent["value"].(string); ok && v != "" {
+		return v
+	}
+	return def
 }
 
 // espHomeBases are the places the ESPHome web server may be: the same host as the

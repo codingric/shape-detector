@@ -221,10 +221,15 @@ that web server what it can do and hunts through it on its own:
 | `contrast` | the camera's own contrast | −2–2, in steps of 1 |
 
 The IR light is turned on for the hunt (the tape only shines when it is lit by IR) and
-the camera is put back the way it was found afterwards: the exposure time and the
-contrast to the values they had, the exposure mode back on automatic, and the IR light
-back off if it was off. The hunt takes `1 + 2 × channels × tries` snapshots — 13 with the
-settings above — and costs about eight seconds.
+the camera is put back the way it was found afterwards. Every automatic mode is switched
+off while measuring exposure scores, so the camera is not still adjusting between frames:
+`aec_mode` to Manual and `agc_mode` (automatic gain) to Manual, alongside the hunt's own
+holding of exposure time, IR brightness and contrast. Afterwards the exposure time and
+contrast are restored to the values they had, `aec_mode` is put back on automatic (and
+`agc_mode` to what it was), and the IR light is back off if it was off. Any numeric value
+is written back before the automatic mode is re-enabled. The hunt takes
+`1 + 2 × channels × tries` snapshots — 13 with the settings above — plus `settle_ms` of
+settling after prepare, after each change, and before the first frame.
 
 The frames are scored by **how much tape comes out of them**: the confidence of the
 shapes the caller expects, plus how much brighter the best shape-like thing in the
@@ -271,11 +276,14 @@ custom service, or Home Assistant with a token.
     (`{"command": "exposure_up"}`). Used when `set` is absent.
   - `min`, `max`, `step` — the range to move within and how far to step.
 - `prepare` — calls made once before the hunt, e.g. to switch the camera out of automatic
-  exposure so the value that gets set is the one it uses.
+  exposure so the value that gets set is the one it uses. On an ESPHome camera the service
+  appends `aec_mode=Manual` and `agc_mode=Manual` itself; anything you list here runs
+  before those.
 - `restore` — calls made once after the hunt, to put the camera back the way it was.
-- `settle_ms` — how long to wait after a change before the next snapshot. The camera
-  restarts its sensor when its settings change, so a frame taken too early is worthless.
-  Default 500.
+- `settle_ms` — how long to wait after prepare, after a change, and before the first
+  snapshot. The camera restarts its sensor when its settings change, so a frame taken
+  too early is worthless. Default 800 (the ESPHome auto-discovered camera uses 800;
+  caller-supplied specs use this value).
 - `tries` — how many rounds over the channels to try. Default 1.
 
 The hunt tries each channel one step up and one step down from where it is, keeps the
