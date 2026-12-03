@@ -281,10 +281,15 @@ func (e *exposureController) step(ch ExposureChannel) int {
 }
 
 func (e *exposureController) clamp(ch ExposureChannel, v int) int {
-	if ch.Min > 0 && v < ch.Min {
+	// No bounds at all when both are zero; otherwise both apply, including a
+	// negative minimum such as the camera's contrast, which runs from -2 to 2.
+	if ch.Min == 0 && ch.Max == 0 {
+		return v
+	}
+	if v < ch.Min {
 		v = ch.Min
 	}
-	if ch.Max > 0 && v > ch.Max {
+	if v > ch.Max {
 		v = ch.Max
 	}
 	return v

@@ -71,7 +71,7 @@ Request body:
 ```json
 {
   "url": "http://seeed-bincam:8081/",
-  "min_area": 150,
+  "min_area": 110,
   "exposure": { "...": "see below" }
 }
 ```
@@ -81,7 +81,7 @@ Request body:
   URL both work; the value the service returns in its own `image` field can be fed
   straight back in. **When `image` is set, `url` is not fetched at all** — and on
   `/detect` there is no exposure to hunt for, because there is no camera to re-shoot.
-- `min_area` — smallest blob to report, in pixels. Default 150.
+- `min_area` — smallest blob to report, in pixels. Default 110. A tape triangle seen at a distance is about 110 pixels.
 - `level` — optional fixed brightness threshold (0..1). Omit it and the service reads the
   frame at a few thresholds of its own and keeps the one that shows the most tape.
 - `max_shapes` — most shapes to report. Default 20.
@@ -92,9 +92,13 @@ Request body:
   — it has a hot core and a soft edge — and a light in the room can be brighter than the
   tape, so this filter used to throw away real tape. The match and contrast filters do
   the work of telling tape from junk.
-- `min_contrast` — how much brighter a blob has to be than the ring of pixels around it
-  to be reported. Default 2.0. The tape is a reflector, so it stands out from whatever it
-  is stuck to, day or night (about 3× at night).
+- `min_contrast` — how much brighter a blob has to be than the band of pixels touching
+  its outline to be reported. Default 1.45. The tape is a reflector, so it stands out from
+  whatever it is stuck to: about 2.4–3.1× at night. In daylight the tape itself is no
+  brighter than a sunlit bin face, and it is the small black border printed around it
+  that separates the two; the band follows the outline to land on that border, so a
+  bordered marker reads about 1.5× in daylight. `min_contrast` cannot be set to 0 through
+  the request to disable the filter; omit it.
 - `expect` — the shapes the caller expects, e.g. `["box", "circle", "triangle"]`. This is
   what the exposure hunt optimises for, so set it when you know what the bins carry.
 - `exposure` — optional. See "Camera exposure" below.
@@ -129,8 +133,8 @@ Response body:
 - `shapes[].match` — 0..1, how well the blob fitted the shape it was called.
 - `shapes[].saturation` — 0..1, how much of the blob is as bright as the blob's own
   brightest pixel.
-- `shapes[].contrast` — how much brighter the blob is than the ring of pixels around it
-  (about 3 for the tape at night).
+- `shapes[].contrast` — how much brighter the blob is than the band of pixels touching
+  its outline (about 2.4–3.1 at night, about 1.5 in daylight with a black border).
 - `shapes[].x/y/w/h` — bounding box in the frame's pixel coordinates, `area` — blob size.
 - `shapes[].center_x/center_y` — the middle of the blob, which is what to map back to a bin.
 - `detected` — the shapes the service is **sure** about, as a plain list of names:
@@ -160,7 +164,9 @@ caller's job (use `center_x`/`center_y`).
    markers — at 30 pixels they survive whole, and a larger structure does not.
 2. **Threshold** — the top hat is split with **Otsu's method**: the threshold that best
    separates the pixels into two classes. The same split is scored as `contrast` (0..1) —
-   how cleanly the tape stands out from the background.
+   how cleanly the tape stands out from the background. The contrast filter itself is
+   measured on the original luminance plane, not the top hat: a blob has to be brighter
+   than the band of pixels touching its outline.
 3. **Read it again, lower** — Otsu splits the frame into the *big* bright things and the
    rest, so a marker that catches the light only weakly falls on the wrong side of the
    split and is lost. The frame is therefore read again at a few lower thresholds, and
@@ -168,7 +174,9 @@ caller's job (use `center_x`/`center_y`).
    The junk that comes with the lower thresholds is thrown out by the match and contrast
    filters.
 4. **Components** — pixels above the threshold are grouped into 8-connected blobs; blobs
-   smaller than `min_area` are dropped.
+   smaller than `min_area` are dropped. A blob wider or taller than the top hat window
+   (41 pixels, plus slack for a marker turned on its bin) is a lit surface, not tape,
+   and is dropped.
 5. **Classify** — for each blob, the classifier sweeps the viewing angle in 5° steps and
    slices the blob, measuring the chord length of every slice. That silhouette is
    compared against three ideal outlines — a box (constant chord), a circle
@@ -176,7 +184,9 @@ caller's job (use `center_x`/`center_y`).
    break the ties, each against a **band** rather than an exact value, because a soft
    edged or clipped shape does not measure exactly what a clean one does:
    - **fill** — the share of its own frame the blob covers. Box 0.85–1, disc 0.70–0.85,
-     triangle 0.43–0.75.
+     triangle 0.43–0.75. A blob cannot cover more than its own frame, so a fill reading
+     a few percent over 1 on a small blob is pixel quantisation, and is clamped to 1
+     rather than scored as a poor box.
    - **plateau** — the share of the slices sitting at nearly full width. Box 0.7–1, disc
      0.30–0.55, triangle 0–0.30.
    - **variation** — how much the distance from the blob's centre to its outline changes
@@ -269,9 +279,10 @@ frame that scores best, and puts the camera back where that frame was taken. It 
 **What a frame is scored on** matters more than it looks: it is how much tape comes out
 of the frame, not how bright the frame is. A brighter frame separates well but lifts
 the background with it, and the tape ends up no clearer than before. With `expect` set
-the score is the summed confidence of the expected shapes plus how much the brightest
-shape-like thing in the frame stands out from its surroundings; without it, only the
-second part counts.
+the score is the summed confidence of the expected shapes the frame actually reports
+(after the `min_match`/`min_saturation`/`min_contrast` filters) plus how much the
+brightest shape-like thing in the frame stands out from its surroundings; without
+`expect`, only the second part counts.
 
 ### This camera (ESPHome on an ESP32-S3)
 
@@ -375,12 +386,14 @@ directly.
   automatic exposure drives a sunlit scene into the ISP's highlight compression: the tape
   (254), the sunlit bin face (221) and the band of sunlight on the wall (250) all land on
   top of each other, and the tape's silhouette is gone. Shortening the exposure helps
-  that part, but the tape then merges with the sunlit bin face, so the daylight frames
-  still report **no shapes**: the tape is not brighter than the face it is stuck to, and
-  the contrast filter rejects it. A wrong answer is worse than no answer. Until there is
-  a detector that can read a 16-level bump against a sunlit panel, gate the checks on the
-  light level: the camera's `sensor.brightness` ADC reads about 3% at night and 90% in
-  daylight.
+  that part, but the tape is then no brighter than the face it is stuck to. Without a
+  border a daylight frame reports **no shapes** rather than a wrong one; a wrong answer
+  is worse than no answer. What separates the tape in daylight is the small black border
+  printed around it: the bright blob is framed by a dark band, the contrast measurement
+  follows the blob's outline, and `min_contrast` is 1.45 rather than 2.0, so a bordered
+  marker on a sunlit bin face is reported. A borderless marker on a sunlit panel still
+  is not. If you cannot add a border, you can gate checks on the light level yourself:
+  the camera's `sensor.brightness` ADC reads about 3% at night and 90% in daylight.
 - **The exposure hunt costs camera snapshots** — `1 + 2 * channels * tries` of them,
   plus the settle time after every change. It keeps the frame with the best score, and
   leaves the camera on the settings that produced it.

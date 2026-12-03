@@ -483,6 +483,37 @@ func TestDetectDaylightFixture(t *testing.T) {
 	}
 }
 
+// TestDetectDaylightBorderedFixture checks a daylight frame where every marker has a
+// black border: a small black edge is what separates the tape from the bin face once
+// the tape is no brighter than the bin itself, so all three shapes must come through.
+func TestDetectDaylightBorderedFixture(t *testing.T) {
+	path := "../fixtures/bins_day_bordered.jpg"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Skipf("fixture %s is not available: %v", path, err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+
+	res, err := Detect(context.Background(), srv.URL, "", nil, DetectOptions{})
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+
+	got := map[ShapeType]bool{}
+	for _, s := range res.Shapes {
+		got[s.Type] = true
+	}
+	for _, want := range []ShapeType{ShapeBox, ShapeCircle, ShapeTriangle} {
+		if !got[want] {
+			t.Errorf("a daylight frame with a bordered %s did not report it: %+v", want, res.Shapes)
+		}
+	}
+}
+
 // TestDecodeImageData reads an image from base64, with and without a data URL prefix.
 func TestDecodeImageData(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 40, 40))

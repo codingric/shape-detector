@@ -402,3 +402,27 @@ func TestCaptureFrame(t *testing.T) {
 		t.Errorf("ExposureInfo.Final: got %d, want 40", info.Final["exposure"])
 	}
 }
+
+// TestClampRange checks that a channel is held inside its range, including a negative
+// minimum (the camera's contrast runs from -2 to 2), and that no bounds means no clamp.
+func TestClampRange(t *testing.T) {
+	e := &exposureController{}
+	contrast := ExposureChannel{Min: -2, Max: 2, Step: 1}
+	for _, tc := range []struct {
+		name  string
+		ch    ExposureChannel
+		value int
+		want  int
+	}{
+		{"contrast below min", contrast, -3, -2},
+		{"contrast above max", contrast, 3, 2},
+		{"contrast in range", contrast, 1, 1},
+		{"no bounds", ExposureChannel{}, 1000, 1000},
+		{"aec in range", ExposureChannel{Min: 60, Max: 1200, Step: 200}, 408, 408},
+		{"aec below min", ExposureChannel{Min: 60, Max: 1200, Step: 200}, 0, 60},
+	} {
+		if got := e.clamp(tc.ch, tc.value); got != tc.want {
+			t.Errorf("%s: clamp(%+v, %d) = %d, want %d", tc.name, tc.ch, tc.value, got, tc.want)
+		}
+	}
+}

@@ -81,7 +81,10 @@ func detectedShapes(shapes []Shape) []string {
 }
 
 const (
-	defaultMinArea   = 150
+	// Smallest blob worth reporting. A tape triangle seen at a distance is about
+	// 110 pixels: a square of the same side is twice that, so cutting at 150 used
+	// to lose the triangle while keeping the box.
+	defaultMinArea   = 110
 	defaultMaxShapes = 20
 	defaultMinMatch  = 0.5
 	// How much of a blob has to be as bright as the blob's own brightest pixel to
@@ -90,10 +93,11 @@ const (
 	// this filter used to throw away real tape. The match and contrast filters do
 	// the work of telling tape from junk.
 	defaultMinSaturation = 0
-	// A blob has to be this much brighter than the ring around it to be tape. The
-	// tape is a reflector, so it stands out from whatever it is stuck to, day or
-	// night.
-	defaultMinContrast = 2.0
+	// A blob has to be this much brighter than the ring around it to be tape. At
+	// night the tape is a reflector on a dark room, so it scores far above this.
+	// In daylight the tape is no brighter than the sunlit bin face, and it is the
+	// black border around it that separates the two, so the bar is lower there.
+	defaultMinContrast = 1.45
 	// The radius of the window the top hat is taken over. It has to be wider than
 	// the largest marker, so the tape survives and the room around it does not.
 	topHatRadius = 20
@@ -257,17 +261,21 @@ func candidateLevels(opts DetectOptions) []float64 {
 // detectAt reads the frame at one threshold.
 func detectAt(lum []uint8, work []uint8, w, h, threshold int, opts DetectOptions) detection {
 	blobs := findBlobs(lum, work, w, h, threshold, opts)
+	shapes := keepShapes(blobs, opts)
 
-	// The score is about the tape, so it is worked out from the blobs that look
-	// like a shape, before the filters throw anything away.
+	// The score is what the caller would get back: the confidence of the shapes
+	// that survived the filters. A frame whose tape is only starting to show still
+	// scores through the standout term below, so the hunt keeps climbing from it.
 	best := map[ShapeType]float64{}
+	for _, s := range shapes {
+		if s.Confidence > best[s.Type] {
+			best[s.Type] = s.Confidence
+		}
+	}
 	standout := 0.0
 	for _, c := range blobs {
 		if c.Shape.Match < opts.MinMatch {
 			continue
-		}
-		if c.Shape.Confidence > best[c.Shape.Type] {
-			best[c.Shape.Type] = c.Shape.Confidence
 		}
 		if c.Shape.Contrast > standout {
 			standout = c.Shape.Contrast
@@ -280,7 +288,7 @@ func detectAt(lum []uint8, work []uint8, w, h, threshold int, opts DetectOptions
 
 	return detection{
 		threshold: threshold,
-		shapes:    keepShapes(blobs, opts),
+		shapes:    shapes,
 		// The contrast is a ratio and the confidence is a number from 0 to 1, so
 		// the contrast is brought onto the same scale before they are added.
 		score: confidence + standout/10,
@@ -482,9 +490,11 @@ func dilate(src []uint8, w, h, r int) []uint8 {
 	return out
 }
 
-// localContrast is how much brighter a blob is than the ring of pixels around it. The
-// tape is a reflector, so it is brighter than whatever it is stuck to, while the sunlit
-// wall behind it is not.
+// localContrast is how much brighter a blob is than the band of pixels touching its
+// outline. The tape is a reflector, so it is brighter than whatever it is stuck to,
+// day or night. In daylight the tape itself is no brighter than a sunlit bin face: it
+// is the black border printed around it that separates the two, and the band has to
+// follow the outline to land on that border instead of the bin face.
 func localContrast(lum []uint8, blob []int, minX, minY, maxX, maxY, w, h int) float64 {
 	if len(blob) == 0 {
 		return 0
@@ -495,30 +505,33 @@ func localContrast(lum []uint8, blob []int, minX, minY, maxX, maxY, w, h int) fl
 	}
 	mean := float64(sum) / float64(len(blob))
 
-	// The ring: the frame around the blob's box.
-	const margin = 10
-	rx0, ry0 := minX-margin, minY-margin
-	rx1, ry1 := maxX+margin, maxY+margin
-	if rx0 < 0 {
-		rx0 = 0
+	// A pixel belongs to the band if it is within margin of the outline but not part
+	// of the blob. The bounding box corners of a triangle are bin face, many times
+	// the area of its border, so they are deliberately left out.
+	const margin = 2
+	bw, bh := maxX-minX+1, maxY-minY+1
+	mw, mh := bw+2*margin, bh+2*margin
+	mask := make([]bool, mw*mh)
+	for _, p := range blob {
+		mask[(p/w-minY+margin)*mw+(p%w-minX+margin)] = true
 	}
-	if ry0 < 0 {
-		ry0 = 0
-	}
-	if rx1 >= w {
-		rx1 = w - 1
-	}
-	if ry1 >= h {
-		ry1 = h - 1
-	}
+
 	ringSum, ringN := 0, 0
-	for y := ry0; y <= ry1; y++ {
-		for x := rx0; x <= rx1; x++ {
-			if x >= minX && x <= maxX && y >= minY && y <= maxY {
-				continue
+	for _, p := range blob {
+		bx, by := p%w-minX+margin, p/w-minY+margin
+		for dy := -margin; dy <= margin; dy++ {
+			for dx := -margin; dx <= margin; dx++ {
+				x, y := bx+dx, by+dy
+				if x < 0 || y < 0 || x >= mw || y >= mh || mask[y*mw+x] {
+					continue
+				}
+				fx, fy := x+minX-margin, y+minY-margin
+				if fx < 0 || fy < 0 || fx >= w || fy >= h {
+					continue
+				}
+				ringSum += int(lum[fy*w+fx])
+				ringN++
 			}
-			ringSum += int(lum[y*w+x])
-			ringN++
 		}
 	}
 	if ringN == 0 {
@@ -558,6 +571,14 @@ func findBlobs(lum []uint8, work []uint8, w, h int, threshold int, opts DetectOp
 		}
 		shape, ok := classify(blob, w, lum)
 		if !ok {
+			continue
+		}
+		// A marker has to fit inside the top hat window (41 pixels across) or the
+		// window would have removed it, so a blob that is clearly bigger than that
+		// is a lit surface, not tape. A marker turned on the bin is wider across
+		// than it is tall, hence the slack.
+		const maxMarker = 2*topHatRadius + 5
+		if shape.W > maxMarker || shape.H > maxMarker {
 			continue
 		}
 		shape.Contrast = math.Round(localContrast(lum, blob, shape.X, shape.Y, shape.X+shape.W-1, shape.Y+shape.H-1, w, h)*100) / 100
@@ -796,6 +817,12 @@ func classify(blob []int, w int, lum []uint8) (Shape, bool) {
 			continue
 		}
 		fill := float64(area) / (chords.max * extent)
+		// A blob cannot cover more than its own frame. On a small blob the longest
+		// chord is cut short by pixel quantisation, so the fill reads a few percent
+		// over 1, and the box would be penalised for fitting too well.
+		if fill > 1 {
+			fill = 1
+		}
 		plateau := chords.plateau()
 		for _, t := range []ShapeType{ShapeBox, ShapeCircle, ShapeTriangle} {
 			band := shapeBands[t]
