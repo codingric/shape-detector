@@ -65,7 +65,9 @@ type DetectOptions struct {
 	MinMatch      float64     `json:"min_match"`      // how well a blob has to fit its shape
 	MinSaturation float64     `json:"min_saturation"` // how much of a blob has to be near the brightest pixel
 	MinContrast   float64     `json:"min_contrast"`   // how much brighter a blob has to be than the ring around it
-	Crop          *CropRect   `json:"crop"`           // restrict exposure scoring to this rectangle; nil = whole frame
+	Crop          *CropRect   `json:"crop"`           // restrict analysis to this rectangle; nil = whole frame
+	ContrastBoost float64     `json:"contrast_boost"` // percentage contrast added to the cropped frame before the search; 0 = off
+	Sharpen       float64     `json:"sharpen"`        // sharpening sigma applied to the cropped frame before the search; 0 = off
 	Expect        []ShapeType `json:"expect"`         // shapes the caller expects, used to score frames
 }
 
@@ -162,6 +164,19 @@ func Detect(ctx context.Context, url string, imageData string, spec *ExposureSpe
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	// The caller can restrict analysis to a rectangle of interest; everything
+	// outside it — other bright objects, clutter — is ignored. A crop is output too.
+	frame = cropImage(frame, opts.Crop)
+	// Boost contrast and sharpen the cropped frame before searching for shapes, to
+	// lift a weak marker (a small triangle) clear of its background. Off unless
+	// asked for: pushing contrast too far merges a marker with what surrounds it.
+	if opts.ContrastBoost > 0 {
+		frame = imaging.AdjustContrast(frame, opts.ContrastBoost)
+	}
+	if opts.Sharpen > 0 {
+		frame = imaging.Sharpen(frame, opts.Sharpen)
 	}
 
 	lum, w, h := luminance(frame)

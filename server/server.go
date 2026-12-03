@@ -20,6 +20,8 @@ type DetectRequest struct {
 	MinSaturation *float64              `json:"min_saturation"`
 	MinContrast   float64               `json:"min_contrast"`
 	Crop          *service.CropRect     `json:"crop"`
+	ContrastBoost float64               `json:"contrast_boost"`
+	Sharpen       float64               `json:"sharpen"`
 	Expect        []string              `json:"expect"`
 }
 
@@ -62,6 +64,8 @@ func DetectHandler(w http.ResponseWriter, r *http.Request) {
 		MinSaturation: saturation,
 		MinContrast:   submitted.MinContrast,
 		Crop:          submitted.Crop,
+		ContrastBoost: submitted.ContrastBoost,
+		Sharpen:       submitted.Sharpen,
 		Expect:        expect,
 	})
 	if err != nil {

@@ -648,3 +648,35 @@ func TestCropImage(t *testing.T) {
 		t.Fatalf("nil crop returned a different image")
 	}
 }
+
+// TestDetectCropOutput checks that crop restricts everything to that rectangle and the
+// returned image is the cropped frame, not the whole snapshot.
+func TestDetectCropOutput(t *testing.T) {
+	img, _ := drawShape(t, kindBox, 150, 150, 30) // box inside the crop
+	for y := 450 - 15; y < 450+15; y++ {          // a second marker, outside
+		for x := 450 - 15; x < 450+15; x++ {
+			img.Set(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+	dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+
+	res, err := Detect(context.Background(), "", dataURL, nil, DetectOptions{
+		Crop: &CropRect{X0: 50, Y0: 50, X1: 300, Y1: 300},
+	})
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if len(res.Shapes) != 1 || res.Shapes[0].Type != ShapeBox {
+		t.Fatalf("crop reported %+v, want just the box inside the crop", res.Shapes)
+	}
+	if w, h := res.Image.Bounds().Dx(), res.Image.Bounds().Dy(); w != 250 || h != 250 {
+		t.Fatalf("returned image is %dx%d, want 250x250 (the crop)", w, h)
+	}
+	if s := res.Shapes[0]; s.CenterX < 95 || s.CenterX > 105 || s.CenterY < 95 || s.CenterY > 105 {
+		t.Fatalf("center (%.1f,%.1f), want ~(100,100) relative to the crop", s.CenterX, s.CenterY)
+	}
+}

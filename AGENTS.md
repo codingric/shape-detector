@@ -101,10 +101,19 @@ Request body:
   bordered marker reads about 1.5× in daylight. `min_contrast` cannot be set to 0 through
   the request to disable the filter; omit it.
 - `crop` — optional `{"x0","y0","x1","y1"}` rectangle in pixels (x1/y1 exclusive,
-  clamped to the image; empty or off-image means the whole frame). Only this region is
-  scored when choosing and adjusting exposure, so other bright objects in the snapshot
-  do not skew the pick. Shape detection, the returned `image`, and `shapes[].x/y`
-  coordinates are unaffected. Keep the markers inside it.
+  clamped to the image; empty or off-image means the whole frame). The region is
+  everything: it is the region scored when choosing and adjusting exposure (so other
+  bright objects in the snapshot cannot skew the pick), it is the region searched for
+  shapes, it is what is contrast-boosted/sharpened, and it is what comes back in
+  `image`. `shapes[].x/y`, `center_x`/`center_y` are relative to the cropped frame, and
+  `shapes[].x/y` is bounded by the crop. Keep all the markers inside it.
+- `contrast_boost` — optional percentage contrast added to the (cropped) frame before
+  the shape search. `0` (off) by default. A reasonable value is `15`. Lifts a weak
+  marker (a small triangle) clear of its background, but pushed too far it merges a
+  marker with what surrounds it, so keep it modest. `min_contrast` still applies
+  afterwards.
+- `sharpen` — optional sharpening sigma applied to the (cropped) frame before the shape
+  search. `0` (off) by default. A reasonable value is `0.5`.
 - `expect` — the shapes the caller expects, e.g. `["box", "circle", "triangle"]`. This is
   what the exposure hunt optimises for, so set it when you know what the bins carry.
 - `exposure` — optional. See "Camera exposure" below.
@@ -151,9 +160,11 @@ Response body:
 - `contrast` — 0..1, how cleanly that threshold splits the frame.
 - `image` — **the frame that was used**, as a base64 JPEG, with **the detected shapes
   drawn on it**: the outline of each reported shape in a colour of its own (green box,
-  blue circle, orange triangle), three pixels thick. This is the picture the shapes were
-  read from, so a caller can see what the service saw. Anything bright in it that is not
-  outlined was not a shape.
+  blue circle, orange triangle), three pixels thick. When `crop` is set, this is only
+  the cropped region; when `contrast_boost`/`sharpen` are set, it is the boosted/
+  sharpened copy that was searched. This is the picture the shapes were read from, so a
+  caller can see what the service saw. Anything bright in it that is not outlined was
+  not a shape.
 - `exposure` — what the hunt did: the camera's settings before and after, how many rounds
   it took and the score of the frame it kept.
 
