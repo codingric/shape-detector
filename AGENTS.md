@@ -72,6 +72,7 @@ Request body:
 {
   "url": "http://seeed-bincam:8081/",
   "min_area": 110,
+  "crop": { "x0": 215, "y0": 253, "x1": 621, "y1": 350 },
   "exposure": { "...": "see below" }
 }
 ```
@@ -99,6 +100,11 @@ Request body:
   that separates the two; the band follows the outline to land on that border, so a
   bordered marker reads about 1.5× in daylight. `min_contrast` cannot be set to 0 through
   the request to disable the filter; omit it.
+- `crop` — optional `{"x0","y0","x1","y1"}` rectangle in pixels (x1/y1 exclusive,
+  clamped to the image; empty or off-image means the whole frame). Only this region is
+  scored when choosing and adjusting exposure, so other bright objects in the snapshot
+  do not skew the pick. Shape detection, the returned `image`, and `shapes[].x/y`
+  coordinates are unaffected. Keep the markers inside it.
 - `expect` — the shapes the caller expects, e.g. `["box", "circle", "triangle"]`. This is
   what the exposure hunt optimises for, so set it when you know what the bins carry.
 - `exposure` — optional. See "Camera exposure" below.
@@ -282,7 +288,8 @@ the background with it, and the tape ends up no clearer than before. With `expec
 the score is the summed confidence of the expected shapes the frame actually reports
 (after the `min_match`/`min_saturation`/`min_contrast` filters) plus how much the
 brightest shape-like thing in the frame stands out from its surroundings; without
-`expect`, only the second part counts.
+`expect`, only the second part counts. When `crop` is set, scoring is measured inside
+that rectangle only, so bright objects outside it cannot win the hunt.
 
 ### This camera (ESPHome on an ESP32-S3)
 

@@ -19,6 +19,7 @@ type DetectRequest struct {
 	MinMatch      float64               `json:"min_match"`
 	MinSaturation *float64              `json:"min_saturation"`
 	MinContrast   float64               `json:"min_contrast"`
+	Crop          *service.CropRect     `json:"crop"`
 	Expect        []string              `json:"expect"`
 }
 
@@ -60,6 +61,7 @@ func DetectHandler(w http.ResponseWriter, r *http.Request) {
 		MinMatch:      submitted.MinMatch,
 		MinSaturation: saturation,
 		MinContrast:   submitted.MinContrast,
+		Crop:          submitted.Crop,
 		Expect:        expect,
 	})
 	if err != nil {

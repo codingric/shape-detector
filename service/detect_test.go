@@ -614,3 +614,37 @@ func TestDetectNightFixture(t *testing.T) {
 	}
 	t.Errorf("no square of tape found near (402,282): %+v", res.Shapes)
 }
+
+// TestCropImage checks that a crop returns a 0-based copy restricted to the rectangle,
+// clamped to the image, and that no crop (or an empty one) leaves the image whole.
+func TestCropImage(t *testing.T) {
+	img, _ := drawShape(t, kindBox, 100, 100, 20) // white box inside (90,90)-(109,109)
+
+	cropped := cropImage(img, &CropRect{X0: 50, Y0: 50, X1: 150, Y1: 150})
+	if w, h := cropped.Bounds().Dx(), cropped.Bounds().Dy(); w != 100 || h != 100 {
+		t.Fatalf("crop is %dx%d, want 100x100", w, h)
+	}
+	if cropped.Bounds().Min.X != 0 || cropped.Bounds().Min.Y != 0 {
+		t.Fatalf("crop not re-based to (0,0): %v", cropped.Bounds())
+	}
+	// The white box at (90,90) in the full frame is at (40,40) inside the crop.
+	r, g, b, _ := cropped.At(40, 40).RGBA()
+	if r>>8 < 200 || g>>8 < 200 || b>>8 < 200 {
+		t.Fatalf("pixel (40,40) in crop = (%d,%d,%d), want white", r>>8, g>>8, b>>8)
+	}
+
+	// Clamped to the image.
+	clamped := cropImage(img, &CropRect{X0: -10, Y0: -10, X1: 10000, Y1: 10000})
+	if w, h := clamped.Bounds().Dx(), clamped.Bounds().Dy(); w != 600 || h != 600 {
+		t.Fatalf("clamped crop is %dx%d, want whole 600x600", w, h)
+	}
+
+	// A crop that misses the image leaves it whole.
+	if got := cropImage(img, &CropRect{X0: 1000, Y0: 1000, X1: 2000, Y1: 2000}); got.Bounds().Dx() != 600 {
+		t.Fatalf("off-image crop changed the frame: %v", got.Bounds())
+	}
+	// No crop leaves it untouched.
+	if got := cropImage(img, nil); got != img {
+		t.Fatalf("nil crop returned a different image")
+	}
+}

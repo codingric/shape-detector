@@ -47,6 +47,16 @@ type Shape struct {
 // sureConfidence is the confidence a shape has to reach to be called detected.
 const sureConfidence = 0.5
 
+// CropRect restricts analysis to a rectangle of the frame, in pixels. X0/Y0 is the
+// top-left corner, X1/Y1 the bottom-right (exclusive). Nil means the whole frame;
+// the rectangle is clamped to the image.
+type CropRect struct {
+	X0 int `json:"x0"`
+	Y0 int `json:"y0"`
+	X1 int `json:"x1"`
+	Y1 int `json:"y1"`
+}
+
 // DetectOptions tunes shape detection.
 type DetectOptions struct {
 	MinArea       int         `json:"min_area"`       // smallest blob to report, in pixels
@@ -55,6 +65,7 @@ type DetectOptions struct {
 	MinMatch      float64     `json:"min_match"`      // how well a blob has to fit its shape
 	MinSaturation float64     `json:"min_saturation"` // how much of a blob has to be near the brightest pixel
 	MinContrast   float64     `json:"min_contrast"`   // how much brighter a blob has to be than the ring around it
+	Crop          *CropRect   `json:"crop"`           // restrict exposure scoring to this rectangle; nil = whole frame
 	Expect        []ShapeType `json:"expect"`         // shapes the caller expects, used to score frames
 }
 
@@ -178,6 +189,23 @@ func Detect(ctx context.Context, url string, imageData string, spec *ExposureSpe
 	}, nil
 }
 
+// cropImage returns a 0-based copy of img restricted to crop, or img itself when
+// there is no crop. A rectangle that does not intersect the image leaves it whole.
+func cropImage(img image.Image, crop *CropRect) image.Image {
+	if crop == nil {
+		return img
+	}
+	b := img.Bounds()
+	r := image.Rectangle{
+		Min: image.Pt(b.Min.X+crop.X0, b.Min.Y+crop.Y0),
+		Max: image.Pt(b.Min.X+crop.X1, b.Min.Y+crop.Y1),
+	}.Intersect(b)
+	if r.Empty() {
+		return img
+	}
+	return imaging.Crop(img, r)
+}
+
 // luminance flattens an image into an 8 bit luminance plane.
 func luminance(img image.Image) ([]uint8, int, int) {
 	b := img.Bounds()
@@ -207,7 +235,7 @@ func luminance(img image.Image) ([]uint8, int, int) {
 // The score is deliberately not how bright the frame is: a brighter frame separates
 // well but lifts the background with it, and the tape ends up no clearer than before.
 func (o DetectOptions) score(img image.Image) float64 {
-	lum, w, h := luminance(img)
+	lum, w, h := luminance(cropImage(img, o.Crop))
 	work := topHat(lum, w, h, topHatRadius)
 	return detectFrame(lum, work, w, h, o).score
 }
